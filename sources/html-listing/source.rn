@@ -1,0 +1,160 @@
+// Generic HTML listing crawler.
+//
+// Crawls a paginated HTML page that lists videos and extracts them with CSS
+// selectors configured in the UI. Demonstrates HTML parsing, assets
+// (config.schema.json, config.uischema.json, icon.svg) and cursor based paging.
+
+pub fn meta() {
+    #{
+        name: "Generic HTML listing",
+        description: "Crawls any paginated HTML video listing using configurable CSS selectors.",
+        version: "1.0.0",
+        author: "video-downloader",
+        icon: "icon.svg",
+    }
+}
+
+/// Text of the first element matching `selector` inside `html`.
+fn first_text(html, selector) {
+    if selector == "" {
+        return None;
+    }
+    match html::query_first(html, selector) {
+        Ok(Some(el)) => if el.text == "" { None } else { Some(el.text) },
+        _ => None,
+    }
+}
+
+/// First non-empty attribute out of a comma separated list (e.g. "data-src,src").
+fn first_attr(el, attrs) {
+    for name in attrs.split(",") {
+        match el.attrs.get(name.trim()) {
+            Some(v) => if v.trim() != "" { return Some(v.trim()); },
+            None => {}
+        }
+    }
+    None
+}
+
+fn page_url(config, page) {
+    config.page_url_template.replace("{page}", `${page}`)
+}
+
+pub fn fetch(ctx) {
+    let config = ctx.config;
+    let (url, page_no) = match ctx.cursor {
+        None => (config.start_url, config.first_page),
+        cursor => (cursor.url, cursor.page),
+    };
+    log::info(`fetching listing page ${page_no}: ${url}`);
+    let body = http::get(url)?;
+    let items = html::query(body, config.item_selector)?;
+
+    let videos = [];
+    for item in items {
+        let link = match html::query_first(item.html, config.link_selector)? {
+            Some(link) => link,
+            None => {
+                // the item itself may be the link
+                if item.tag == "a" { item } else { continue; }
+            }
+        };
+        let href = match link.attrs.get("href") {
+            Some(h) => url::join(url, h)?,
+            None => continue,
+        };
+
+        let title = match first_text(item.html, config.title_selector) {
+            Some(t) => t,
+            None => match link.attrs.get("title") {
+                Some(t) => t,
+                None => link.text,
+            },
+        };
+
+        let thumbnail = None;
+        if config.thumbnail_selector != "" {
+            match html::query_first(item.html, config.thumbnail_selector)? {
+                Some(img) => {
+                    match first_attr(img, config.thumbnail_attr) {
+                        Some(src) => { thumbnail = Some(url::join(url, src)?); },
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+
+        let published_at = None;
+        if config.date_selector != "" {
+            match html::query_first(item.html, config.date_selector)? {
+                Some(el) => {
+                    let raw = match el.attrs.get(config.date_attr) { Some(v) => v, None => el.text };
+                    published_at = time::parse(raw);
+                }
+                None => {}
+            }
+        }
+
+        let duration = match first_text(item.html, config.duration_selector) {
+            Some(d) => time::parse_duration(d),
+            None => None,
+        };
+
+        let id = href;
+        if config.id_regex != "" {
+            match regex::captures(config.id_regex, href)? {
+                Some(caps) => if caps.len() > 1 { match caps[1] { Some(v) => { id = v; }, None => {} } },
+                None => {}
+            }
+        }
+
+        videos.push(#{
+            id,
+            url: href,
+            title,
+            thumbnail,
+            published_at,
+            duration,
+        });
+    }
+
+    // next page: either a URL template or a "next" link
+    let next_cursor = if videos.len() == 0 {
+        None
+    } else if config.page_url_template != "" {
+        Some(#{ page: page_no + 1, url: page_url(config, page_no + 1) })
+    } else {
+        match html::query_first(body, config.next_selector)? {
+            Some(a) => match a.attrs.get("href") {
+                Some(h) => Some(#{ page: page_no + 1, url: url::join(url, h)? }),
+                None => None,
+            },
+            None => None,
+        }
+    };
+
+    Ok(#{ videos, next_cursor })
+}
+
+/// Hide videos based on the configured criteria. They stay cataloged (so they
+/// are recognized as known) but are not shown in the UI.
+pub fn should_ignore(video, ctx) {
+    let config = ctx.config;
+    let title = video.title.to_lowercase();
+    for kw in config.exclude_keywords {
+        if kw != "" && title.contains(kw.to_lowercase()) {
+            return Some(`title contains "${kw}"`);
+        }
+    }
+    if config.min_duration_seconds > 0 {
+        // `null` values arrive as `None`, present values are passed as-is
+        match video.duration {
+            None => {}
+            d => if d < config.min_duration_seconds {
+                return Some(`shorter than ${config.min_duration_seconds}s`);
+            },
+        }
+    }
+    None
+}

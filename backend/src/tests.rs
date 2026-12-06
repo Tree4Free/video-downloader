@@ -1,0 +1,351 @@
+//! End-to-end tests: example sources run against a local mock web server.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::extract::Query;
+use axum::response::Html;
+use axum::routing::get;
+use axum::Router;
+use serde_json::json;
+
+use crate::crawler::{Crawler, RunMode, RunRequest};
+use crate::registry::Registry;
+use crate::{db, script};
+
+fn listing_page(page: u32) -> String {
+    let mut items = String::new();
+    if page <= 3 {
+        for i in 0..4 {
+            let n = page * 10 + i;
+            let title = if n == 21 { format!("Please skip this {n}") } else { format!("Video {n}") };
+            items.push_str(&format!(
+                r#"<article class="video">
+                    <a href="/watch/v{n}" title="{title}"><img data-src="/thumbs/{n}.jpg" src="placeholder.gif"></a>
+                    <h3>{title}</h3>
+                    <time datetime="2024-0{page}-1{i}T10:00:00Z">some date</time>
+                    <span class="duration">{i}:30</span>
+                </article>"#
+            ));
+        }
+    }
+    format!("<html><body><main>{items}</main></body></html>")
+}
+
+fn peertube(start: usize, count: usize) -> serde_json::Value {
+    let total = 7;
+    let data: Vec<_> = (start..(start + count).min(total))
+        .map(|i| {
+            json!({
+                "uuid": format!("uuid-{i}"), "name": format!("Peer video {i}"), "duration": 100 + i,
+                "publishedAt": format!("2024-05-0{}T12:00:00.000Z", i + 1), "thumbnailPath": format!("/static/thumbnails/{i}.jpg"),
+                "views": i * 10, "isLive": i == 3, "channel": { "displayName": "Chan" },
+                "url": format!("http://peer/w/uuid-{i}")
+            })
+        })
+        .collect();
+    json!({ "total": total, "data": data })
+}
+
+fn feed(channel: &str) -> String {
+    let mut entries = String::new();
+    for i in 0..3 {
+        let link = if i == 2 {
+            format!("https://www.youtube.com/shorts/{channel}{i}")
+        } else {
+            format!("https://www.youtube.com/watch?v={channel}{i}")
+        };
+        entries.push_str(&format!(
+            r#"<entry>
+  <id>yt:video:{channel}{i}</id>
+  <yt:videoId>{channel}{i}</yt:videoId>
+  <yt:channelId>{channel}</yt:channelId>
+  <title>Feed video {channel} {i}</title>
+  <link rel="alternate" href="{link}"/>
+  <author><name>Author {channel}</name><uri>https://www.youtube.com/channel/{channel}</uri></author>
+  <published>2024-06-0{d}T08:00:00+00:00</published>
+  <updated>2024-06-0{d}T08:00:00+00:00</updated>
+  <media:group>
+   <media:title>Feed video {channel} {i}</media:title>
+   <media:thumbnail url="https://i1.ytimg.com/vi/{channel}{i}/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Description {i}</media:description>
+   <media:community><media:statistics views="{v}"/></media:community>
+  </media:group>
+ </entry>"#,
+            d = i + 1,
+            v = i * 100
+        ));
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <title>Channel {channel}</title>
+ {entries}
+</feed>"#
+    )
+}
+
+async fn mock_server() -> String {
+    let app = Router::new()
+        .route(
+            "/list",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                Html(listing_page(q.get("page").and_then(|p| p.parse().ok()).unwrap_or(1)))
+            }),
+        )
+        .route(
+            "/api/v1/videos",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let start = q.get("start").and_then(|p| p.parse().ok()).unwrap_or(0);
+                let count = q.get("count").and_then(|p| p.parse().ok()).unwrap_or(5);
+                axum::Json(peertube(start, count))
+            }),
+        )
+        .route(
+            "/feeds/videos.xml",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                feed(q.get("channel_id").map(|s| s.as_str()).unwrap_or("X"))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+struct Env {
+    db: db::Db,
+    crawler: Arc<Crawler>,
+    registry: Arc<Registry>,
+    _dir: PathBuf,
+}
+
+async fn setup() -> Env {
+    let dir = std::env::temp_dir().join(format!("vd-test-{}-{}", std::process::id(), rand_suffix()));
+    let sources = dir.join("sources");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../sources"), &sources);
+    let db = db::connect(&dir.join("test.db")).await.unwrap();
+    let engine = Arc::new(script::Engine::new().unwrap());
+    let registry = Arc::new(Registry::new(engine, sources));
+    let reg = registry.clone();
+    tokio::task::spawn_blocking(move || reg.reload_all(true)).await.unwrap().unwrap();
+    for e in registry.list() {
+        if let Err(err) = &e.loaded {
+            panic!("source {} failed to load:\n{err}", e.id);
+        }
+        db::ensure_source(&db, &e.id).await.unwrap();
+        db::set_source_settings(&db, &e.id, &json!({ "page_delay_ms": 0, "max_pages": 10, "stop_after_known_pages": 2 }))
+            .await
+            .unwrap();
+    }
+    let crawler = Arc::new(Crawler::new(db.clone(), registry.clone()));
+    Env { db, crawler, registry, _dir: dir }
+}
+
+fn rand_suffix() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+}
+
+async fn run(env: &Env, id: &str, mode: RunMode, from_start: bool) -> db::RunRow {
+    let (run_id, handle) =
+        env.crawler.start(id, RunRequest { mode, from_start, scheduled: false }).await.expect("run starts");
+    handle.await.unwrap();
+    db::get_run(&env.db, run_id).await.unwrap().unwrap()
+}
+
+async fn videos(env: &Env, source: &str, ignored: &str) -> db::VideoPage {
+    db::list_videos(
+        &env.db,
+        &db::VideoQuery { source: Some(source.into()), ignored: Some(ignored.into()), limit: Some(500), ..Default::default() },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn html_listing_crawl() {
+    let base = mock_server().await;
+    let env = setup().await;
+    db::set_source_config(
+        &env.db,
+        "html-listing",
+        &json!({
+            "start_url": format!("{base}/list?page=1"),
+            "page_url_template": format!("{base}/list?page={{page}}"),
+            "item_selector": "article.video",
+            "link_selector": "a[href]",
+            "title_selector": "h3",
+            "duration_selector": ".duration",
+            "id_regex": "/watch/(\\w+)",
+            "exclude_keywords": ["skip"],
+            "min_duration_seconds": 60
+        }),
+    )
+    .await
+    .unwrap();
+
+    // dry run does not persist anything
+    let dry = env.crawler.dry_run("html-listing", None).await.unwrap();
+    assert!(dry.ok, "dry run failed: {:?} {:?}", dry.error, dry.logs);
+    assert_eq!(dry.videos.len(), 4);
+    assert_eq!(videos(&env, "html-listing", "all").await.total, 0);
+
+    // manual: exactly one page
+    let r = run(&env, "html-listing", RunMode::Manual, true).await;
+    assert_eq!(r.status, "success", "{r:?}");
+    assert_eq!(r.pages, 1);
+    assert_eq!(r.videos_new, 4);
+
+    // update crawl: pages 1..3 have videos, page 4 is empty -> end
+    let r = run(&env, "html-listing", RunMode::Update, false).await;
+    assert_eq!(r.status, "success", "{r:?}\n{}", r.log);
+    assert_eq!(r.videos_new, 8, "{}", r.log);
+    assert_eq!(r.stop_reason.as_deref(), Some("no more pages"));
+
+    let all = videos(&env, "html-listing", "all").await;
+    assert_eq!(all.total, 12);
+    let v = all.items.iter().find(|v| v.external_id == "v12").unwrap();
+    assert_eq!(v.title, "Video 12");
+    assert_eq!(v.url, format!("{base}/watch/v12"));
+    assert_eq!(v.thumbnail_url.as_deref(), Some(format!("{base}/thumbs/12.jpg").as_str()));
+    assert_eq!(v.duration_seconds, Some(150));
+    assert_eq!(v.published_at.as_deref(), Some("2024-01-12T10:00:00Z"));
+
+    // ignored: keyword "skip" (v21) and duration 0:30 < 60s (v10, v20, v30)
+    let ignored = videos(&env, "html-listing", "ignored").await;
+    let mut ids: Vec<_> = ignored.items.iter().map(|v| v.external_id.clone()).collect();
+    ids.sort();
+    assert_eq!(ids, vec!["v10", "v20", "v21", "v30"]);
+    assert_eq!(videos(&env, "html-listing", "visible").await.total, 8);
+
+    // second update: everything is known -> stops after 2 pages
+    let r = run(&env, "html-listing", RunMode::Update, false).await;
+    assert_eq!(r.videos_new, 0);
+    assert_eq!(r.pages, 2, "{}", r.log);
+    assert!(r.stop_reason.unwrap().contains("without new videos"));
+
+    // manual ignore wins over the filter, re-applying filters respects it
+    let v21 = ignored.items.iter().find(|v| v.external_id == "v21").unwrap();
+    db::set_video_ignored(&env.db, v21.id, false, Some("manual"), None).await.unwrap();
+    let mut cfg = db::get_source(&env.db, "html-listing").await.unwrap().unwrap().config_json();
+    cfg["min_duration_seconds"] = json!(0);
+    db::set_source_config(&env.db, "html-listing", &cfg).await.unwrap();
+    let (checked, newly_ignored, newly_visible) = env.crawler.reapply_filter("html-listing").await.unwrap();
+    assert_eq!((checked, newly_ignored, newly_visible), (11, 0, 3));
+    assert_eq!(videos(&env, "html-listing", "visible").await.total, 12);
+
+    // backfill continues from the stored cursor
+    db::set_source_state(&env.db, "html-listing", None, &json!({ "page": 3, "url": format!("{base}/list?page=3") }))
+        .await
+        .unwrap();
+    let r = run(&env, "html-listing", RunMode::Backfill, false).await;
+    assert_eq!(r.pages, 2, "{}", r.log);
+    assert_eq!(r.stop_reason.as_deref(), Some("no more pages"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peertube_crawl() {
+    let base = mock_server().await;
+    let env = setup().await;
+    db::set_source_config(&env.db, "peertube", &json!({ "instance_url": format!("{base}/"), "page_size": 3 }))
+        .await
+        .unwrap();
+    let r = run(&env, "peertube", RunMode::Update, false).await;
+    assert_eq!(r.status, "success", "{r:?}\n{}", r.log);
+    assert_eq!(r.pages, 3);
+    assert_eq!(r.videos_new, 7);
+    assert_eq!(r.videos_ignored, 1);
+    let all = videos(&env, "peertube", "all").await;
+    let v = all.items.iter().find(|v| v.external_id == "uuid-2").unwrap();
+    assert_eq!(v.thumbnail_url.as_deref(), Some(format!("{base}/static/thumbnails/2.jpg").as_str()));
+    assert_eq!(v.author.as_deref(), Some("Chan"));
+    assert_eq!(v.duration_seconds, Some(102));
+    let live = all.items.iter().find(|v| v.external_id == "uuid-3").unwrap();
+    assert!(live.ignored);
+    assert_eq!(live.ignore_reason.as_deref(), Some("live stream"));
+    let src = db::get_source(&env.db, "peertube").await.unwrap().unwrap();
+    assert_eq!(src.state_json()["newest_published_at"], "2024-05-07T12:00:00.000Z");
+    assert!(src.cursor_json().is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn youtube_feed_crawl() {
+    let base = mock_server().await;
+    let env = setup().await;
+    db::set_source_config(
+        &env.db,
+        "youtube-feed",
+        &json!({
+            "channels": ["UCA", "UCB"],
+            "feed_url_template": format!("{base}/feeds/videos.xml?channel_id={{channel}}"),
+            "exclude_keywords": ["UCB 1"]
+        }),
+    )
+    .await
+    .unwrap();
+    let r = run(&env, "youtube-feed", RunMode::Update, false).await;
+    assert_eq!(r.status, "success", "{r:?}\n{}", r.log);
+    assert_eq!(r.pages, 2);
+    assert_eq!(r.videos_new, 6);
+    let ignored = videos(&env, "youtube-feed", "ignored").await;
+    let mut reasons: Vec<_> = ignored.items.iter().map(|v| v.ignore_reason.clone().unwrap_or_default()).collect();
+    reasons.sort();
+    assert_eq!(reasons, vec!["short", "short", "title contains \"UCB 1\""]);
+    let v = videos(&env, "youtube-feed", "all").await.items.into_iter().find(|v| v.external_id == "UCA1").unwrap();
+    assert_eq!(v.url, "https://www.youtube.com/watch?v=UCA1");
+    assert_eq!(v.author.as_deref(), Some("Author UCA"));
+    assert_eq!(v.thumbnail_url.as_deref(), Some("https://i1.ytimg.com/vi/UCA1/hqdefault.jpg"));
+    assert_eq!(v.extra["views"], "100");
+    assert_eq!(v.published_at.as_deref(), Some("2024-06-02T08:00:00Z"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn script_errors_are_reported() {
+    let env = setup().await;
+    let reg = env.registry.clone();
+    // invalid scripts are rejected
+    let err = tokio::task::spawn_blocking(move || reg.write_script("broken", "pub fn fetch(ctx) { let }")).await.unwrap();
+    assert!(err.is_err());
+    // runtime errors mark the run as failed
+    let reg = env.registry.clone();
+    tokio::task::spawn_blocking(move || {
+        reg.write_script("failing", r#"pub fn fetch(ctx) { Err(`boom on page ${ctx.page}`) }"#)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let r = run(&env, "failing", RunMode::Update, false).await;
+    assert_eq!(r.status, "error");
+    assert!(r.error.unwrap().contains("boom on page 0"));
+    // a second run for the same source cannot start while one is active
+    let reg = env.registry.clone();
+    tokio::task::spawn_blocking(move || {
+        reg.write_script(
+            "slow",
+            r#"pub fn fetch(ctx) { util::sleep_ms(2000)?; Ok(#{ videos: [], next_cursor: None }) }"#,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let (_, handle) =
+        env.crawler.start("slow", RunRequest { mode: RunMode::Update, from_start: false, scheduled: false }).await.unwrap();
+    let second = env.crawler.start("slow", RunRequest { mode: RunMode::Update, from_start: false, scheduled: false }).await;
+    assert!(matches!(second, Err(crate::crawler::CrawlError::Busy(_))));
+    assert!(env.crawler.cancel("slow"));
+    handle.await.unwrap();
+    let runs = db::list_runs(&env.db, Some("slow"), 5).await.unwrap();
+    assert_eq!(runs[0].status, "cancelled");
+}

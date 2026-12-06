@@ -1,0 +1,640 @@
+//! SQLite persistence.
+
+use std::path::Path;
+use std::str::FromStr;
+
+use serde::Serialize;
+use serde_json::Value as Json;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{FromRow, SqlitePool};
+
+use crate::timeutil::now_str;
+
+pub type Db = SqlitePool;
+
+pub async fn connect(path: &Path) -> anyhow::Result<Db> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display()))?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .busy_timeout(std::time::Duration::from_secs(15))
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
+    sqlx::migrate!("./migrations").run(&pool).await?;
+    Ok(pool)
+}
+
+pub fn parse_json(s: &str) -> Json {
+    serde_json::from_str(s).unwrap_or(Json::Null)
+}
+
+fn opt_json(s: &Option<String>) -> Json {
+    s.as_deref().map(parse_json).unwrap_or(Json::Null)
+}
+
+// ---------------------------------------------------------------------------
+// sources
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, FromRow)]
+pub struct SourceRow {
+    pub id: String,
+    pub enabled: bool,
+    pub config: String,
+    pub settings: String,
+    pub state: Option<String>,
+    pub resume_cursor: Option<String>,
+    pub last_run_at: Option<String>,
+    pub last_auto_run_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl SourceRow {
+    pub fn config_json(&self) -> Json {
+        parse_json(&self.config)
+    }
+    pub fn settings_json(&self) -> Json {
+        parse_json(&self.settings)
+    }
+    pub fn state_json(&self) -> Json {
+        opt_json(&self.state)
+    }
+    pub fn cursor_json(&self) -> Json {
+        opt_json(&self.resume_cursor)
+    }
+}
+
+pub async fn ensure_source(db: &Db, id: &str) -> sqlx::Result<()> {
+    let now = now_str();
+    sqlx::query("INSERT OR IGNORE INTO sources (id, created_at, updated_at) VALUES (?, ?, ?)")
+        .bind(id)
+        .bind(&now)
+        .bind(&now)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn get_source(db: &Db, id: &str) -> sqlx::Result<Option<SourceRow>> {
+    sqlx::query_as("SELECT * FROM sources WHERE id = ?").bind(id).fetch_optional(db).await
+}
+
+pub async fn list_sources(db: &Db) -> sqlx::Result<Vec<SourceRow>> {
+    sqlx::query_as("SELECT * FROM sources ORDER BY id").fetch_all(db).await
+}
+
+pub async fn set_source_config(db: &Db, id: &str, config: &Json) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sources SET config = ?, updated_at = ? WHERE id = ?")
+        .bind(config.to_string())
+        .bind(now_str())
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_source_settings(db: &Db, id: &str, settings: &Json) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sources SET settings = ?, updated_at = ? WHERE id = ?")
+        .bind(settings.to_string())
+        .bind(now_str())
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_source_enabled(db: &Db, id: &str, enabled: bool) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sources SET enabled = ?, updated_at = ? WHERE id = ?")
+        .bind(enabled)
+        .bind(now_str())
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_source_state(db: &Db, id: &str, state: Option<&Json>, cursor: &Json) -> sqlx::Result<()> {
+    let cursor = if cursor.is_null() { None } else { Some(cursor.to_string()) };
+    match state {
+        Some(state) => {
+            sqlx::query("UPDATE sources SET state = ?, resume_cursor = ? WHERE id = ?")
+                .bind(if state.is_null() { None } else { Some(state.to_string()) })
+                .bind(cursor)
+                .bind(id)
+                .execute(db)
+                .await?
+        }
+        None => sqlx::query("UPDATE sources SET resume_cursor = ? WHERE id = ?").bind(cursor).bind(id).execute(db).await?,
+    };
+    Ok(())
+}
+
+pub async fn reset_source_state(db: &Db, id: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sources SET state = NULL, resume_cursor = NULL, updated_at = ? WHERE id = ?")
+        .bind(now_str())
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_last_run(db: &Db, id: &str, auto: bool) -> sqlx::Result<()> {
+    let now = now_str();
+    if auto {
+        sqlx::query("UPDATE sources SET last_run_at = ?, last_auto_run_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(&now)
+            .bind(id)
+            .execute(db)
+            .await?;
+    } else {
+        sqlx::query("UPDATE sources SET last_run_at = ? WHERE id = ?").bind(&now).bind(id).execute(db).await?;
+    }
+    Ok(())
+}
+
+pub async fn delete_source_data(db: &Db, id: &str) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM videos WHERE source_id = ?").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM runs WHERE source_id = ?").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sources WHERE id = ?").bind(id).execute(&mut *tx).await?;
+    tx.commit().await
+}
+
+pub async fn delete_source_videos(db: &Db, id: &str) -> sqlx::Result<u64> {
+    Ok(sqlx::query("DELETE FROM videos WHERE source_id = ?").bind(id).execute(db).await?.rows_affected())
+}
+
+#[derive(Debug, Clone, Default, Serialize, FromRow)]
+pub struct SourceStats {
+    pub source_id: String,
+    pub total: i64,
+    pub ignored: i64,
+    pub newest_published_at: Option<String>,
+    pub oldest_published_at: Option<String>,
+    pub last_cataloged_at: Option<String>,
+}
+
+pub async fn source_stats(db: &Db) -> sqlx::Result<Vec<SourceStats>> {
+    sqlx::query_as(
+        "SELECT source_id, COUNT(*) AS total, COALESCE(SUM(ignored), 0) AS ignored,
+                MAX(published_at) AS newest_published_at, MIN(published_at) AS oldest_published_at,
+                MAX(first_seen_at) AS last_cataloged_at
+         FROM videos GROUP BY source_id",
+    )
+    .fetch_all(db)
+    .await
+}
+
+pub async fn source_stats_one(db: &Db, id: &str) -> sqlx::Result<SourceStats> {
+    let s: Option<SourceStats> = sqlx::query_as(
+        "SELECT source_id, COUNT(*) AS total, COALESCE(SUM(ignored), 0) AS ignored,
+                MAX(published_at) AS newest_published_at, MIN(published_at) AS oldest_published_at,
+                MAX(first_seen_at) AS last_cataloged_at
+         FROM videos WHERE source_id = ? GROUP BY source_id",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(s.unwrap_or(SourceStats { source_id: id.to_string(), ..Default::default() }))
+}
+
+// ---------------------------------------------------------------------------
+// videos
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, FromRow)]
+pub struct VideoRow {
+    pub id: i64,
+    pub source_id: String,
+    pub external_id: String,
+    pub url: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub duration_seconds: Option<i64>,
+    pub published_at: Option<String>,
+    pub author: Option<String>,
+    pub tags: String,
+    pub extra: String,
+    pub ignored: bool,
+    pub ignore_origin: Option<String>,
+    pub ignore_reason: Option<String>,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+    pub first_run_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Video {
+    pub id: i64,
+    pub source_id: String,
+    pub external_id: String,
+    pub url: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub duration_seconds: Option<i64>,
+    pub published_at: Option<String>,
+    pub author: Option<String>,
+    pub tags: Json,
+    pub extra: Json,
+    pub ignored: bool,
+    pub ignore_origin: Option<String>,
+    pub ignore_reason: Option<String>,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+}
+
+impl From<VideoRow> for Video {
+    fn from(r: VideoRow) -> Self {
+        Video {
+            id: r.id,
+            source_id: r.source_id,
+            external_id: r.external_id,
+            url: r.url,
+            title: r.title,
+            description: r.description,
+            thumbnail_url: r.thumbnail_url,
+            duration_seconds: r.duration_seconds,
+            published_at: r.published_at,
+            author: r.author,
+            tags: parse_json(&r.tags),
+            extra: parse_json(&r.extra),
+            ignored: r.ignored,
+            ignore_origin: r.ignore_origin,
+            ignore_reason: r.ignore_reason,
+            first_seen_at: r.first_seen_at,
+            last_seen_at: r.last_seen_at,
+        }
+    }
+}
+
+impl Video {
+    /// Representation handed to scripts (e.g. `should_ignore`).
+    pub fn script_json(&self) -> Json {
+        serde_json::json!({
+            "id": self.external_id,
+            "url": self.url,
+            "title": self.title,
+            "description": self.description,
+            "thumbnail": self.thumbnail_url,
+            "duration": self.duration_seconds,
+            "published_at": self.published_at,
+            "author": self.author,
+            "tags": self.tags,
+            "extra": self.extra,
+        })
+    }
+}
+
+/// A video as produced by a script, normalized.
+#[derive(Debug, Clone, Serialize)]
+pub struct VideoInput {
+    pub external_id: String,
+    pub url: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub duration_seconds: Option<i64>,
+    pub published_at: Option<String>,
+    pub author: Option<String>,
+    pub tags: Vec<String>,
+    pub extra: Json,
+    pub ignored: bool,
+    pub ignore_reason: Option<String>,
+}
+
+impl VideoInput {
+    pub fn script_json(&self) -> Json {
+        serde_json::json!({
+            "id": self.external_id,
+            "url": self.url,
+            "title": self.title,
+            "description": self.description,
+            "thumbnail": self.thumbnail_url,
+            "duration": self.duration_seconds,
+            "published_at": self.published_at,
+            "author": self.author,
+            "tags": self.tags,
+            "extra": self.extra,
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UpsertStats {
+    pub new: i64,
+    pub new_ignored: i64,
+}
+
+pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[VideoInput]) -> sqlx::Result<UpsertStats> {
+    let now = now_str();
+    let mut stats = UpsertStats::default();
+    let mut tx = db.begin().await?;
+    for v in videos {
+        let existing: Option<(i64, Option<String>)> =
+            sqlx::query_as("SELECT id, ignore_origin FROM videos WHERE source_id = ? AND external_id = ?")
+                .bind(source_id)
+                .bind(&v.external_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let tags = serde_json::to_string(&v.tags).unwrap_or_else(|_| "[]".into());
+        let extra = v.extra.to_string();
+        let origin = v.ignored.then_some("script");
+        match existing {
+            None => {
+                sqlx::query(
+                    "INSERT INTO videos (source_id, external_id, url, title, description, thumbnail_url, duration_seconds,
+                        published_at, author, tags, extra, ignored, ignore_origin, ignore_reason, first_seen_at, last_seen_at, first_run_id)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(source_id)
+                .bind(&v.external_id)
+                .bind(&v.url)
+                .bind(&v.title)
+                .bind(&v.description)
+                .bind(&v.thumbnail_url)
+                .bind(v.duration_seconds)
+                .bind(&v.published_at)
+                .bind(&v.author)
+                .bind(&tags)
+                .bind(&extra)
+                .bind(v.ignored)
+                .bind(origin)
+                .bind(&v.ignore_reason)
+                .bind(&now)
+                .bind(&now)
+                .bind(run_id)
+                .execute(&mut *tx)
+                .await?;
+                stats.new += 1;
+                if v.ignored {
+                    stats.new_ignored += 1;
+                }
+            }
+            Some((id, ignore_origin)) => {
+                let manual = ignore_origin.as_deref() == Some("manual");
+                let mut q = sqlx::query(if manual {
+                    "UPDATE videos SET url = ?, title = ?, description = COALESCE(?, description),
+                        thumbnail_url = COALESCE(?, thumbnail_url), duration_seconds = COALESCE(?, duration_seconds),
+                        published_at = COALESCE(?, published_at), author = COALESCE(?, author), tags = ?, extra = ?,
+                        last_seen_at = ? WHERE id = ?"
+                } else {
+                    "UPDATE videos SET url = ?, title = ?, description = COALESCE(?, description),
+                        thumbnail_url = COALESCE(?, thumbnail_url), duration_seconds = COALESCE(?, duration_seconds),
+                        published_at = COALESCE(?, published_at), author = COALESCE(?, author), tags = ?, extra = ?,
+                        last_seen_at = ?, ignored = ?, ignore_origin = ?, ignore_reason = ? WHERE id = ?"
+                })
+                .bind(&v.url)
+                .bind(&v.title)
+                .bind(&v.description)
+                .bind(&v.thumbnail_url)
+                .bind(v.duration_seconds)
+                .bind(&v.published_at)
+                .bind(&v.author)
+                .bind(&tags)
+                .bind(&extra)
+                .bind(&now);
+                if !manual {
+                    q = q.bind(v.ignored).bind(origin).bind(&v.ignore_reason);
+                }
+                q.bind(id).execute(&mut *tx).await?;
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(stats)
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct VideoQuery {
+    pub source: Option<String>,
+    pub q: Option<String>,
+    /// visible (default) | ignored | all
+    pub ignored: Option<String>,
+    /// published (default) | cataloged | title
+    pub sort: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VideoPage {
+    pub items: Vec<Video>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
+    let mut where_ = Vec::new();
+    let mut binds: Vec<String> = Vec::new();
+    if let Some(s) = q.source.as_deref().filter(|s| !s.is_empty()) {
+        where_.push("source_id = ?");
+        binds.push(s.to_string());
+    }
+    match q.ignored.as_deref() {
+        Some("all") => {}
+        Some("ignored") => where_.push("ignored = 1"),
+        _ => where_.push("ignored = 0"),
+    }
+    if let Some(text) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        where_.push("(title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')");
+        let pat = format!("%{}%", text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        binds.push(pat.clone());
+        binds.push(pat.clone());
+        binds.push(pat);
+    }
+    let where_sql = if where_.is_empty() { String::new() } else { format!("WHERE {}", where_.join(" AND ")) };
+    let order = match q.sort.as_deref() {
+        Some("cataloged") => "first_seen_at DESC, id DESC",
+        Some("title") => "title COLLATE NOCASE ASC, id ASC",
+        Some("oldest") => "COALESCE(published_at, first_seen_at) ASC, id ASC",
+        _ => "COALESCE(published_at, first_seen_at) DESC, id DESC",
+    };
+    let limit = q.limit.unwrap_or(48).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+
+    let count_sql = format!("SELECT COUNT(*) FROM videos {where_sql}");
+    let mut cq = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+    for b in &binds {
+        cq = cq.bind(b);
+    }
+    let total = cq.fetch_one(db).await?;
+
+    let sql = format!("SELECT * FROM videos {where_sql} ORDER BY {order} LIMIT ? OFFSET ?");
+    let mut lq = sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(sql));
+    for b in &binds {
+        lq = lq.bind(b);
+    }
+    let rows = lq.bind(limit).bind(offset).fetch_all(db).await?;
+    Ok(VideoPage { items: rows.into_iter().map(Video::from).collect(), total, limit, offset })
+}
+
+pub async fn get_video(db: &Db, id: i64) -> sqlx::Result<Option<Video>> {
+    let r: Option<VideoRow> = sqlx::query_as("SELECT * FROM videos WHERE id = ?").bind(id).fetch_optional(db).await?;
+    Ok(r.map(Video::from))
+}
+
+pub async fn set_video_ignored(
+    db: &Db,
+    id: i64,
+    ignored: bool,
+    origin: Option<&str>,
+    reason: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE videos SET ignored = ?, ignore_origin = ?, ignore_reason = ? WHERE id = ?")
+        .bind(ignored)
+        .bind(origin)
+        .bind(reason)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Videos whose ignore state is controlled by the script (i.e. not manually set).
+pub async fn script_controlled_videos(db: &Db, source_id: &str) -> sqlx::Result<Vec<Video>> {
+    let rows: Vec<VideoRow> = sqlx::query_as(
+        "SELECT * FROM videos WHERE source_id = ? AND (ignore_origin IS NULL OR ignore_origin = 'script')",
+    )
+    .bind(source_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(Video::from).collect())
+}
+
+// ---------------------------------------------------------------------------
+// runs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct RunRow {
+    pub id: i64,
+    pub source_id: String,
+    pub mode: String,
+    pub trigger: String,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub pages: i64,
+    pub videos_seen: i64,
+    pub videos_new: i64,
+    pub videos_ignored: i64,
+    pub newest_published_at: Option<String>,
+    pub stop_reason: Option<String>,
+    pub error: Option<String>,
+    pub log: String,
+}
+
+pub async fn create_run(db: &Db, source_id: &str, mode: &str, trigger: &str) -> sqlx::Result<i64> {
+    let r = sqlx::query("INSERT INTO runs (source_id, mode, trigger, status, started_at) VALUES (?, ?, ?, 'running', ?)")
+        .bind(source_id)
+        .bind(mode)
+        .bind(trigger)
+        .bind(now_str())
+        .execute(db)
+        .await?;
+    Ok(r.last_insert_rowid())
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct RunProgress {
+    pub pages: i64,
+    pub videos_seen: i64,
+    pub videos_new: i64,
+    pub videos_ignored: i64,
+    pub newest_published_at: Option<String>,
+}
+
+pub async fn update_run(db: &Db, run_id: i64, p: &RunProgress, log_append: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE runs SET pages = ?, videos_seen = ?, videos_new = ?, videos_ignored = ?, newest_published_at = ?,
+            log = log || ? WHERE id = ?",
+    )
+    .bind(p.pages)
+    .bind(p.videos_seen)
+    .bind(p.videos_new)
+    .bind(p.videos_ignored)
+    .bind(&p.newest_published_at)
+    .bind(log_append)
+    .bind(run_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn finish_run(
+    db: &Db,
+    run_id: i64,
+    status: &str,
+    stop_reason: Option<&str>,
+    error: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET status = ?, stop_reason = ?, error = ?, finished_at = ? WHERE id = ?")
+        .bind(status)
+        .bind(stop_reason)
+        .bind(error)
+        .bind(now_str())
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn get_run(db: &Db, id: i64) -> sqlx::Result<Option<RunRow>> {
+    sqlx::query_as("SELECT * FROM runs WHERE id = ?").bind(id).fetch_optional(db).await
+}
+
+pub async fn list_runs(db: &Db, source_id: Option<&str>, limit: i64) -> sqlx::Result<Vec<RunRow>> {
+    // log omitted from lists to keep responses small
+    let base = "SELECT id, source_id, mode, trigger, status, started_at, finished_at, pages, videos_seen, videos_new,
+                videos_ignored, newest_published_at, stop_reason, error, '' AS log FROM runs";
+    match source_id {
+        Some(s) => sqlx::query_as(sqlx::AssertSqlSafe(format!("{base} WHERE source_id = ? ORDER BY id DESC LIMIT ?")))
+            .bind(s)
+            .bind(limit)
+            .fetch_all(db)
+            .await,
+        None => sqlx::query_as(sqlx::AssertSqlSafe(format!("{base} ORDER BY id DESC LIMIT ?"))).bind(limit).fetch_all(db).await,
+    }
+}
+
+pub async fn last_finished_run(db: &Db, source_id: &str) -> sqlx::Result<Option<RunRow>> {
+    sqlx::query_as(
+        "SELECT * FROM runs WHERE source_id = ? AND status IN ('success', 'cancelled') ORDER BY id DESC LIMIT 1",
+    )
+    .bind(source_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// Runs still marked as running after a restart were interrupted.
+pub async fn fail_stale_runs(db: &Db) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET status = 'error', error = 'interrupted (server restart)', finished_at = ? WHERE status = 'running'")
+        .bind(now_str())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn prune_runs(db: &Db, keep_per_source: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM runs WHERE id IN (
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY id DESC) AS rn FROM runs
+            ) WHERE rn > ?
+        )",
+    )
+    .bind(keep_per_source)
+    .execute(db)
+    .await?;
+    Ok(())
+}
