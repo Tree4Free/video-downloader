@@ -1,0 +1,122 @@
+// YouTube channels via their public Atom feeds (no API key needed).
+//
+// Each configured channel is one "page": the cursor is the index of the next
+// channel. Shorts are flagged as ignored directly in `fetch`, keyword rules
+// are applied in `should_ignore`.
+
+pub fn meta() {
+    #{
+        name: "YouTube channel feeds",
+        description: "Latest uploads of YouTube channels using their RSS/Atom feeds (15 newest videos per channel).",
+        version: "1.0.0",
+        author: "video-downloader",
+        homepage: "https://www.youtube.com",
+        icon: "icon.svg",
+        config_schema: #{
+            "type": "object",
+            properties: #{
+                channels: #{
+                    "type": "array",
+                    title: "Channel IDs",
+                    description: "Channel IDs starting with UC…",
+                    items: #{ "type": "string" },
+                    "default": [],
+                },
+                ignore_shorts: #{ "type": "boolean", title: "Ignore shorts", "default": true },
+                feed_url_template: #{
+                    "type": "string",
+                    title: "Feed URL template",
+                    description: "Advanced: feed URL with a {channel} placeholder",
+                    "default": "https://www.youtube.com/feeds/videos.xml?channel_id={channel}",
+                },
+                exclude_keywords: #{
+                    "type": "array",
+                    title: "Ignore videos whose title contains",
+                    items: #{ "type": "string" },
+                    "default": [],
+                },
+            },
+        },
+        ui_schema: #{
+            "type": "VerticalLayout",
+            elements: [
+                #{ "type": "Control", scope: "#/properties/channels" },
+                #{ "type": "Control", scope: "#/properties/ignore_shorts" },
+                #{ "type": "Control", scope: "#/properties/exclude_keywords" },
+                #{ "type": "Control", scope: "#/properties/feed_url_template" },
+            ],
+        },
+    }
+}
+
+pub fn fetch(ctx) {
+    let channels = ctx.config.channels;
+    if channels.len() == 0 {
+        log::warn("no channels configured");
+        return Ok(#{ videos: [], next_cursor: None });
+    }
+    let index = match ctx.cursor { None => 0, c => c };
+    if index >= channels.len() {
+        return Ok(#{ videos: [], next_cursor: None });
+    }
+    let channel = channels[index].trim();
+    let feed_url = ctx.config.feed_url_template.replace("{channel}", url::encode(channel));
+    let body = http::get(feed_url)?;
+
+    let videos = [];
+    for entry in xml::find_all(body, "entry")? {
+        let id = match xml::child_text(entry, "videoId")? {
+            Some(id) => id,
+            None => xml::child_text(entry, "id")?.unwrap_or(""),
+        };
+        let link = match xml::child(entry, "link")? {
+            Some(l) => l.attrs.get("href").unwrap_or(`https://www.youtube.com/watch?v=${id}`),
+            None => `https://www.youtube.com/watch?v=${id}`,
+        };
+        let group = xml::child(entry, "group")?;
+        let (thumbnail, description, views) = match group {
+            Some(g) => {
+                let thumb = match xml::child(g, "thumbnail")? { Some(t) => t.attrs.get("url"), None => None };
+                let views = match xml::find(g, "statistics")? { Some(s) => s.attrs.get("views"), None => None };
+                (thumb, xml::child_text(g, "description")?, views)
+            }
+            None => (None, None, None),
+        };
+        let author = match xml::child(entry, "author")? {
+            Some(a) => xml::child_text(a, "name")?,
+            None => None,
+        };
+        let video = #{
+            id,
+            url: link,
+            title: xml::child_text(entry, "title")?.unwrap_or(""),
+            description,
+            thumbnail,
+            published_at: xml::child_text(entry, "published")?,
+            author,
+            extra: #{ channel_id: channel, views },
+        };
+        if ctx.config.ignore_shorts && link.contains("/shorts/") {
+            video.ignored = true;
+            video.ignore_reason = "short";
+        }
+        videos.push(video);
+    }
+    log::info(`channel ${channel}: ${videos.len()} videos`);
+
+    let next = index + 1;
+    Ok(#{
+        videos,
+        next_cursor: if next < channels.len() { Some(next) } else { None },
+    })
+}
+
+pub fn should_ignore(video, ctx) {
+    let title = video.title.to_lowercase();
+    for kw in ctx.config.exclude_keywords {
+        if kw != "" && title.contains(kw.to_lowercase()) {
+            return Some(`title contains "${kw}"`);
+        }
+    }
+    None
+}

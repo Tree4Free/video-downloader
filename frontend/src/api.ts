@@ -1,0 +1,212 @@
+export interface CrawlSettings {
+  schedule_enabled: boolean
+  schedule_interval_minutes: number
+  max_pages: number
+  stop_after_known_pages: number
+  max_video_age_days: number
+  page_delay_ms: number
+}
+
+export interface SourceStats {
+  source_id: string
+  total: number
+  ignored: number
+  newest_published_at: string | null
+  oldest_published_at: string | null
+  last_cataloged_at: string | null
+}
+
+export type RunMode = 'manual' | 'update' | 'backfill'
+
+export interface ActiveRun {
+  run_id: number
+  source_id: string
+  mode: RunMode
+  started_at: string
+}
+
+export interface Source {
+  id: string
+  name: string
+  description: string
+  version: string | null
+  author: string | null
+  homepage: string | null
+  icon_url: string | null
+  has_filter: boolean
+  loaded: boolean
+  error: string | null
+  enabled: boolean
+  settings: CrawlSettings
+  last_run_at: string | null
+  stats: SourceStats
+  active_run: ActiveRun | null
+}
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+
+export interface SourceDetail extends Source {
+  config_schema?: Record<string, unknown>
+  ui_schema?: Record<string, unknown> | null
+  default_config?: Record<string, unknown>
+  config: Record<string, unknown>
+  state: Json
+  resume_cursor: Json
+  files?: string[]
+}
+
+export interface Video {
+  id: number
+  source_id: string
+  external_id: string
+  url: string
+  title: string
+  description: string | null
+  thumbnail_url: string | null
+  duration_seconds: number | null
+  published_at: string | null
+  author: string | null
+  tags: string[]
+  extra: Record<string, Json>
+  ignored: boolean
+  ignore_origin: 'script' | 'manual' | null
+  ignore_reason: string | null
+  first_seen_at: string
+  last_seen_at: string
+}
+
+export interface VideoPage {
+  items: Video[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface Run {
+  id: number
+  source_id: string
+  mode: RunMode
+  trigger: 'user' | 'schedule'
+  status: 'running' | 'success' | 'error' | 'cancelled'
+  started_at: string
+  finished_at: string | null
+  pages: number
+  videos_seen: number
+  videos_new: number
+  videos_ignored: number
+  newest_published_at: string | null
+  stop_reason: string | null
+  error: string | null
+  log: string
+}
+
+export interface LogLine {
+  at: string
+  level: string
+  message: string
+}
+
+export interface DryRunResult {
+  ok: boolean
+  error: string | null
+  raw: Json
+  videos: Array<Record<string, Json>>
+  invalid: string[]
+  next_cursor: Json
+  state: Json
+  logs: LogLine[]
+  http_requests: number
+}
+
+export interface FormSchema {
+  schema: Record<string, unknown>
+  uischema: Record<string, unknown>
+  default: Record<string, unknown>
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method, headers: {} }
+  if (body instanceof FormData) {
+    init.body = body
+  } else if (body !== undefined) {
+    init.body = JSON.stringify(body)
+    init.headers = { 'content-type': 'application/json' }
+  }
+  const res = await fetch(path, init)
+  const text = await res.text()
+  let data: unknown = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = text
+  }
+  if (!res.ok) {
+    const msg =
+      data && typeof data === 'object' && 'error' in data ? String((data as { error: unknown }).error) : `HTTP ${res.status}`
+    throw new ApiError(res.status, msg)
+  }
+  return data as T
+}
+
+const enc = encodeURIComponent
+
+export interface VideoFilter {
+  source?: string
+  q?: string
+  ignored?: 'visible' | 'ignored' | 'all'
+  sort?: 'published' | 'oldest' | 'cataloged' | 'title'
+  limit?: number
+  offset?: number
+}
+
+export const api = {
+  sources: () => request<Source[]>('GET', '/api/sources'),
+  source: (id: string) => request<SourceDetail>('GET', `/api/sources/${enc(id)}`),
+  reload: () => request<Source[]>('POST', '/api/sources/reload'),
+  upload: (form: FormData) => request<SourceDetail>('POST', '/api/sources', form),
+  deleteSource: (id: string, purge: boolean) =>
+    request<unknown>('DELETE', `/api/sources/${enc(id)}?purge=${purge ? 'true' : 'false'}`),
+  saveConfig: (id: string, config: unknown) => request<SourceDetail>('PUT', `/api/sources/${enc(id)}/config`, config),
+  saveSettings: (id: string, settings: unknown) =>
+    request<SourceDetail>('PUT', `/api/sources/${enc(id)}/settings`, settings),
+  setEnabled: (id: string, enabled: boolean) =>
+    request<SourceDetail>('PUT', `/api/sources/${enc(id)}/enabled`, { enabled }),
+  script: (id: string) => request<{ id: string; content: string }>('GET', `/api/sources/${enc(id)}/script`),
+  saveScript: (id: string, content: string) =>
+    request<SourceDetail>('PUT', `/api/sources/${enc(id)}/script`, { content }),
+  fetchOnce: (id: string, fromStart: boolean) =>
+    request<Run>('POST', `/api/sources/${enc(id)}/fetch`, { from_start: fromStart }),
+  crawl: (id: string, mode: 'update' | 'backfill') =>
+    request<{ run_id: number }>('POST', `/api/sources/${enc(id)}/crawl`, { mode }),
+  cancel: (id: string) => request<{ cancelled: boolean }>('POST', `/api/sources/${enc(id)}/cancel`),
+  test: (id: string, cursor?: Json) =>
+    request<DryRunResult>('POST', `/api/sources/${enc(id)}/test`, cursor === undefined ? {} : { cursor }),
+  resetState: (id: string) => request<SourceDetail>('POST', `/api/sources/${enc(id)}/reset-state`),
+  reapplyFilter: (id: string) =>
+    request<{ checked: number; newly_ignored: number; newly_visible: number }>(
+      'POST',
+      `/api/sources/${enc(id)}/reapply-filter`,
+    ),
+  deleteVideos: (id: string) => request<{ deleted: number }>('DELETE', `/api/sources/${enc(id)}/videos`),
+  settingsSchema: () => request<FormSchema>('GET', '/api/settings-schema'),
+  videos: (f: VideoFilter) => {
+    const p = new URLSearchParams()
+    Object.entries(f).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') p.set(k, String(v))
+    })
+    return request<VideoPage>('GET', `/api/videos?${p}`)
+  },
+  setIgnored: (id: number, ignored: boolean, reason?: string) =>
+    request<Video>('PATCH', `/api/videos/${id}`, { ignored, reason }),
+  runs: (source?: string, limit = 25) =>
+    request<Run[]>('GET', `/api/runs?limit=${limit}${source ? `&source=${enc(source)}` : ''}`),
+  run: (id: number) => request<Run>('GET', `/api/runs/${id}`),
+}

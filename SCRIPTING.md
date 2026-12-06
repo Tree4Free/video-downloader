@@ -1,0 +1,126 @@
+# Writing video source scripts
+
+A **video source** is a folder inside the sources directory (`/data/sources` in Docker):
+
+```
+sources/
+  my-site/
+    source.rn              # the Rune script (required)
+    config.schema.json     # optional JSON schema for the configuration form
+    config.uischema.json   # optional JSON Forms UI schema (layout)
+    icon.svg               # optional, referenced from meta()
+    ...                    # any other assets the script reads via assets::read()
+```
+
+The folder name is the source id (lowercase letters, digits, `-`, `_`). Sources are
+picked up automatically (the directory is rescanned every 30 s, and before every run a
+changed script is recompiled), can be uploaded as `.rn` / `.zip` in the UI, or written
+directly in the UI's script editor. Scripts are written in [Rune](https://rune-rs.github.io/).
+
+## Entry points
+
+### `pub fn meta()` (optional)
+
+Returns an object describing the source:
+
+| key | meaning |
+|---|---|
+| `name`, `description`, `version`, `author`, `homepage` | shown in the UI |
+| `icon` | path of an asset used as icon |
+| `user_agent` | User-Agent for HTTP requests of this source |
+| `config_schema` | JSON schema of the configuration (alternatively `config.schema.json`) |
+| `ui_schema` | [JSON Forms](https://jsonforms.io) UI schema (alternatively `config.uischema.json`) |
+| `default_config` | defaults (merged over the schema's `default` values) |
+
+Tip: prefer the JSON files for schemas — Rune objects do not keep key order, and
+`type`/`default` are Rune keywords that must be quoted (`"type": "string"`).
+
+### `pub fn fetch(ctx)` (required)
+
+Called **once per page**. `ctx` contains:
+
+| key | meaning |
+|---|---|
+| `config` | the configuration (defaults merged with what was saved in the UI) |
+| `cursor` | `None` for the first page, otherwise the `next_cursor` you returned |
+| `state` | whatever you returned as `state` last time (persisted across runs) |
+| `page` | index of the page within the current run (0 based) |
+| `mode` | `manual`, `update`, `backfill`, `dry_run` |
+| `last_run` | `#{ started_at, finished_at, newest_published_at, videos_new, pages, mode }` or `None` |
+| `catalog` | `#{ count, newest_published_at, oldest_published_at, last_cataloged_at }` |
+| `source_id`, `run_started_at` | |
+
+Return (optionally wrapped in `Ok(..)`; `Err(..)` fails the run):
+
+```rune
+#{
+    videos: [ /* video objects */ ],
+    next_cursor: Some(...),   // None => no more pages
+    state: #{ ... },          // optional, persisted
+}
+```
+
+A video object:
+
+| key | required | notes |
+|---|---|---|
+| `url` | yes | link to the video page |
+| `id` | recommended | stable id, unique per source (defaults to `url`) |
+| `title`, `description`, `author` | | |
+| `thumbnail` | | image URL |
+| `duration` | | seconds, or a string like `"1:02:03"`, `"PT1M3S"` |
+| `published_at` | | RFC 3339 / RFC 2822 / common formats / unix timestamp / `"3 days ago"` |
+| `tags` | | vector of strings |
+| `extra` | | object with any additional metadata |
+| `ignored`, `ignore_reason` | | mark the video as ignored right away |
+
+### `pub fn should_ignore(video, ctx)` (optional)
+
+Called for each video that is not already ignored. Return `false`/`None` to keep it, `true`
+or a reason string to ignore it. Ignored videos are still cataloged (so crawls recognise them
+as known) but hidden in the UI. After changing ignore-related configuration use
+**Re-apply ignore rules** to re-evaluate the whole catalog. Videos hidden/shown manually in
+the UI are never changed by the script.
+
+## Runs and thresholds
+
+* **Fetch next page / first page** — exactly one `fetch` call (manual), continuing from the
+  stored cursor or starting fresh.
+* **Update crawl** — starts at the first page and calls `fetch` until `next_cursor` is
+  `None`, *max pages* is reached, *N consecutive pages contained no new videos*, or a video
+  older than *max video age* appears. Can run automatically on a schedule.
+* **Backfill** — like update, but continues from the stored cursor and does not stop on
+  known pages (use it to walk back into the history).
+
+## `null` handling
+
+JSON `null` values arrive as `None`; present values are passed as plain values (not
+`Some(..)`). Use `match x { None => .., v => .. }`. Missing object keys raise an error
+on field access — use `obj.get("key")` which returns an `Option`.
+
+## Host API
+
+All fallible functions return `Result`, so use `?`.
+
+| module | functions |
+|---|---|
+| `http` | `get(url) -> String`, `get_json(url)`, `post_json(url, value)`, `request(#{ method, url, headers, query, body, json, form, timeout_secs }) -> #{ status, ok, url, headers, body }` (does not fail on non-2xx). Cookies persist during a run. |
+| `html` | `query(html, css) -> [#{ tag, text, html, inner_html, attrs }]`, `query_first(html, css) -> Option`, `attrs(html, css, attr)`, `texts(html, css)`, `text(html)` |
+| `xml` | `parse(text) -> node`, `find_all(text, name)`, `find(node, name)`, `child(node, name)`, `children(node, name)`, `child_text(node, name)`; node = `#{ name, namespace, attrs, text, children }` (local names) |
+| `json` | `parse(s)`, `stringify(v)`, `stringify_pretty(v)` |
+| `time` | `now()`, `now_unix()`, `from_unix(i)`, `unix(s)`, `parse(s)`, `parse_format(s, fmt)`, `parse_relative(s)`, `parse_duration(s)`, `format(s, fmt)`, `add_seconds(s, n)`, `age_days(s)` |
+| `url` | `join(base, rel)`, `encode(s)`, `decode(s)`, `query_param(url, key)`, `set_query_param(url, key, value)`, `host(url)`, `path(url)` |
+| `regex` | `is_match(p, t)`, `find(p, t)`, `find_all(p, t)`, `captures(p, t)`, `captures_all(p, t)`, `replace_all(p, t, rep)` |
+| `assets` | `read(path)`, `read_json(path)`, `exists(path)` (relative to the source folder) |
+| `log` | `debug/info/warn/error(msg)` — shown in the run log |
+| `util` | `sleep_ms(ms)`, `is_cancelled()`, `to_string(v)`, `to_int(s)`, `trim(s)` |
+
+Note: `select` is a Rune keyword, hence `html::query`.
+
+## Examples
+
+See `sources/` in this repository:
+
+* `html-listing` — generic CSS-selector crawler (HTML parsing, assets, schema files)
+* `peertube` — JSON API with offset cursor and persisted state
+* `youtube-feed` — Atom/XML feeds, one channel per page, schema defined inline in `meta()`

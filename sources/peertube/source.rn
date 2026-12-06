@@ -1,0 +1,111 @@
+// PeerTube instance / channel source using the public REST API.
+//
+// Demonstrates JSON APIs, offset based paging via the cursor and persisted
+// state (the newest publish date seen so far).
+
+pub fn meta() {
+    #{
+        name: "PeerTube",
+        description: "Videos of a PeerTube instance or a single channel via the PeerTube REST API.",
+        version: "1.0.0",
+        author: "video-downloader",
+        homepage: "https://joinpeertube.org",
+        icon: "icon.svg",
+    }
+}
+
+fn endpoint(config) {
+    let base = config.instance_url.trim();
+    if config.channel.trim() != "" {
+        url::join(base, `/api/v1/video-channels/${url::encode(config.channel.trim())}/videos`)
+    } else {
+        url::join(base, "/api/v1/videos")
+    }
+}
+
+pub fn fetch(ctx) {
+    let config = ctx.config;
+    let start = match ctx.cursor { None => 0, c => c };
+    let count = config.page_size;
+    let req_url = endpoint(config)?;
+    req_url = url::set_query_param(req_url, "start", start)?;
+    req_url = url::set_query_param(req_url, "count", count)?;
+    req_url = url::set_query_param(req_url, "sort", config.sort)?;
+    if !config.include_nsfw {
+        req_url = url::set_query_param(req_url, "nsfw", "false")?;
+    }
+
+    let resp = http::get_json(req_url)?;
+    let base = config.instance_url.trim();
+    let videos = [];
+    // state persisted by the previous call (None on the very first run)
+    let newest = match ctx.state { None => None, s => s.newest_published_at };
+
+    for v in resp.data {
+        let page_url = match v.get("url") {
+            Some(u) => u,
+            None => url::join(base, `/w/${v.uuid}`)?,
+        };
+        let thumb = match v.get("thumbnailPath") {
+            Some(p) => Some(url::join(base, p)?),
+            None => None,
+        };
+        let author = match v.get("channel") {
+            Some(c) => Some(c.displayName),
+            None => match v.get("account") { Some(a) => Some(a.displayName), None => None },
+        };
+        let is_live = match v.get("isLive") { Some(l) => l, None => false };
+
+        let video = #{
+            id: v.uuid,
+            url: page_url,
+            title: v.name,
+            description: v.get("truncatedDescription").unwrap_or(v.get("description").unwrap_or(None)),
+            thumbnail: thumb,
+            duration: v.get("duration"),
+            published_at: v.get("publishedAt"),
+            author,
+            extra: #{ views: v.get("views"), likes: v.get("likes"), is_live },
+        };
+        if is_live && config.skip_live {
+            video.ignored = true;
+            video.ignore_reason = "live stream";
+        }
+        match v.get("publishedAt") {
+            Some(p) => {
+                let is_newer = match newest { None => true, n => p > n };
+                if is_newer { newest = p; }
+            }
+            None => {}
+        }
+        videos.push(video);
+    }
+
+    let next = start + resp.data.len();
+    let next_cursor = if resp.data.len() == 0 || next >= resp.total { None } else { Some(next) };
+    log::info(`got ${resp.data.len()} of ${resp.total} videos (offset ${start})`);
+
+    Ok(#{
+        videos,
+        next_cursor,
+        state: #{ newest_published_at: newest },
+    })
+}
+
+pub fn should_ignore(video, ctx) {
+    let config = ctx.config;
+    let title = video.title.to_lowercase();
+    for kw in config.exclude_keywords {
+        if kw != "" && title.contains(kw.to_lowercase()) {
+            return Some(`title contains "${kw}"`);
+        }
+    }
+    // `null` values arrive as `None`, present values are passed as-is
+    match video.duration {
+        None => {}
+        d => if config.min_duration_seconds > 0 && d < config.min_duration_seconds {
+            return Some(`shorter than ${config.min_duration_seconds}s`);
+        },
+    }
+    false
+}

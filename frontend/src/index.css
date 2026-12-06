@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 shadow-xs transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800;
+  }
+  .btn-primary {
+    @apply border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-500 dark:border-indigo-500 dark:bg-indigo-600 dark:hover:bg-indigo-500;
+  }
+  .btn-danger {
+    @apply border-red-300 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950;
+  }
+  .field {
+    @apply w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm shadow-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 dark:border-zinc-700 dark:bg-zinc-900;
+  }
+  .card {
+    @apply rounded-xl border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900;
+  }
+  .badge {
+    @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium;
+  }
+  .code {
+    @apply rounded-lg bg-zinc-100 p-3 font-mono text-xs whitespace-pre-wrap break-all dark:bg-zinc-950;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * JSON Forms (vanilla renderers) styling
+ * ------------------------------------------------------------------------- */
+.jsonforms .vertical-layout {
+  @apply flex flex-col gap-4;
+}
+.jsonforms .horizontal-layout {
+  @apply flex flex-col gap-4 sm:flex-row;
+}
+.jsonforms .horizontal-layout > div {
+  @apply min-w-0 flex-1;
+}
+.jsonforms .group-layout {
+  @apply flex flex-col gap-4 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800;
+}
+.jsonforms .group-layout > legend,
+.jsonforms .group-layout > .group-layout-label {
+  @apply px-1 text-sm font-semibold;
+}
+.jsonforms .control {
+  @apply flex flex-col gap-1;
+}
+.jsonforms .control > label {
+  @apply text-sm font-medium text-zinc-700 dark:text-zinc-300;
+}
+.jsonforms .control .input,
+.jsonforms .control .select,
+.jsonforms .control select,
+.jsonforms .control textarea,
+.jsonforms .array-table-layout input {
+  @apply w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm shadow-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 dark:border-zinc-700 dark:bg-zinc-900;
+}
+.jsonforms .control input[type='checkbox'] {
+  @apply h-5 w-5 rounded border-zinc-300 p-0 accent-indigo-600 shadow-none;
+}
+.jsonforms .control:has(input[type='checkbox']) {
+  @apply flex-row flex-wrap items-center gap-x-2;
+}
+.jsonforms .control:has(input[type='checkbox']) > label {
+  @apply order-2;
+}
+.jsonforms .control:has(input[type='checkbox']) > .input-description,
+.jsonforms .control:has(input[type='checkbox']) > .validation {
+  @apply order-3 w-full;
+}
+.jsonforms .input-description {
+  @apply text-xs text-zinc-500;
+}
+.jsonforms .validation_error,
+.jsonforms .validation.validation_error {
+  @apply text-xs text-red-600 dark:text-red-400;
+}
+.jsonforms .array-table-layout {
+  @apply flex flex-col gap-2;
+}
+.jsonforms .array-table-layout > header {
+  @apply flex items-center justify-between;
+}
+.jsonforms .array-table-layout > header > label {
+  @apply text-sm font-medium text-zinc-700 dark:text-zinc-300;
+}
+.jsonforms .array-table-layout table {
+  @apply w-full border-separate border-spacing-y-1 text-sm;
+}
+.jsonforms .array-table-layout td,
+.jsonforms .array-table-layout th {
+  @apply p-0 pr-2 text-left;
+}
+.jsonforms .array-table-layout td:last-child {
+  @apply w-0 pr-0 whitespace-nowrap;
+}
+.jsonforms button,
+.jsonforms .button-add,
+.jsonforms .button-delete {
+  @apply inline-flex items-center justify-center rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800;
+}
+.jsonforms .array-layout {
+  @apply flex flex-col gap-3;
+}
+.jsonforms .array-layout .children {
+  @apply flex flex-col gap-3;
+}
+.jsonforms .array-table-layout thead {
+  display: none;
+}
+.jsonforms .array-table-layout > header {
+  @apply flex-wrap gap-2;
+}
+.jsonforms .array-table-layout > header button {
+  @apply text-xs;
+}
