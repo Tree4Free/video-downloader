@@ -1,1 +1,58 @@
 # video-downloader
+
+Aggregates videos from many sources into a single catalog. Every source is powered by a
+[Rune](https://rune-rs.github.io/) script that knows how to page through a website or API;
+the app runs those scripts, stores the results in SQLite and shows them in a responsive
+React UI.
+
+* **Backend:** Rust (axum, sqlx/SQLite, Rune)
+* **Frontend:** React + Tailwind CSS, configuration forms generated with JSON Forms
+* **Deployment:** single Docker image
+
+## Features
+
+* Scripted sources (`source.rn` + optional assets), hot reloaded, uploadable (`.rn`/`.zip`)
+  and editable in the browser, with a "test fetch" dry run.
+* Paging via script-defined cursors plus persisted per-source state.
+* Manual single page fetches, update crawls (stop after N known pages / max pages / max
+  video age), backfills and scheduled automatic updates.
+* Ignore rules: ignored videos stay cataloged (so they count as known) but are hidden.
+* Per-source configuration forms generated from the script's JSON schema.
+* Run history with logs.
+
+See [SCRIPTING.md](SCRIPTING.md) for the script API.
+
+## Running with Docker
+
+```bash
+docker compose up -d --build
+```
+
+Open http://localhost:8080. Data (database + `sources/`) lives in `./data`. On first start
+the example sources are copied into `data/sources`.
+
+| env | default (Docker) | |
+|---|---|---|
+| `DATA_DIR` | `/data` | SQLite database location |
+| `SOURCES_DIR` | `/data/sources` | source scripts |
+| `EXAMPLE_SOURCES_DIR` | `/app/example-sources` | copied into an empty sources dir |
+| `STATIC_DIR` | `/app/static` | built frontend |
+| `BIND` | `0.0.0.0:8080` | |
+
+## Development
+
+```bash
+cd backend && EXAMPLE_SOURCES_DIR=../sources cargo run      # API on :8080
+```
+
+```bash
+cd frontend && npm install && npm run dev                   # UI on :5173, proxies /api
+```
+
+```bash
+cd backend && cargo test                                    # includes end-to-end crawls against a mock server
+```
+
+## Roadmap
+
+Collecting is implemented; downloading cataloged videos (e.g. via yt-dlp) is the next step.

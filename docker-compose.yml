@@ -1,0 +1,8 @@
+services:
+  video-downloader:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data   # SQLite database + sources/ (drop new source folders in here)
+    restart: unless-stopped
