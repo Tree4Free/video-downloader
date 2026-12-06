@@ -39,6 +39,18 @@ the example sources are copied into `data/sources`.
 | `STATIC_DIR` | `/app/static` | built frontend |
 | `BIND` | `0.0.0.0:8080` | |
 
+Prebuilt images are published by GitHub Actions to
+`ghcr.io/<owner>/video-downloader` (`latest` = default branch, plus branch, `sha-…` and
+`vX.Y.Z` tags).
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+
+* **backend** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`
+* **frontend** — `npm ci`, lint, type check + production build
+* **docker** — builds the image (cached); pushes to GHCR except for pull requests
+
 ## Development
 
 ```bash

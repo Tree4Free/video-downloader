@@ -4,16 +4,16 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::crawler::{CrawlError, CrawlSettings, Crawler, RunMode, RunRequest};
 use crate::db::{self, Db};
-use crate::registry::{valid_id, Registry, SourceEntry};
+use crate::registry::{Registry, SourceEntry, valid_id};
 use crate::script;
 
 pub struct AppState {
@@ -91,7 +91,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/videos", get(list_videos))
         .route("/api/videos/{id}", get(get_video).patch(patch_video))
         .route("/api/runs", get(list_runs))
-        .route("/api/runs/active", get(|State(st): S| async move { Json(st.crawler.active_runs()) }))
+        .route(
+            "/api/runs/active",
+            get(|State(st): S| async move { Json(st.crawler.active_runs()) }),
+        )
         .route("/api/runs/{id}", get(get_run))
         .layer(DefaultBodyLimit::max(128 * 1024 * 1024))
         .with_state(state)
@@ -177,15 +180,28 @@ async fn get_source(State(st): S, Path(id): Path<String>) -> ApiResult<Json<Valu
         o.insert("config_schema".into(), l.meta.config_schema.clone());
         o.insert("ui_schema".into(), l.meta.ui_schema.clone().unwrap_or(Value::Null));
         o.insert("default_config".into(), l.meta.default_config.clone());
-        o.insert("config".into(), script::effective_config(&l.meta.default_config, &stored_config));
+        o.insert(
+            "config".into(),
+            script::effective_config(&l.meta.default_config, &stored_config),
+        );
     } else {
         o.insert("config".into(), stored_config);
     }
-    o.insert("state".into(), row.as_ref().map(|r| r.state_json()).unwrap_or(Value::Null));
-    o.insert("resume_cursor".into(), row.as_ref().map(|r| r.cursor_json()).unwrap_or(Value::Null));
+    o.insert(
+        "state".into(),
+        row.as_ref().map(|r| r.state_json()).unwrap_or(Value::Null),
+    );
+    o.insert(
+        "resume_cursor".into(),
+        row.as_ref().map(|r| r.cursor_json()).unwrap_or(Value::Null),
+    );
     if let Some(e) = &entry {
         let assets: Vec<String> = std::fs::read_dir(&e.dir)
-            .map(|rd| rd.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|f| f.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         o.insert("files".into(), json!(assets));
     }
@@ -229,7 +245,10 @@ async fn put_enabled(State(st): S, Path(id): Path<String>, Json(b): Json<Enabled
 }
 
 async fn get_script(State(st): S, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let entry = st.registry.get(&id).ok_or_else(|| ApiError::not_found("source script not found"))?;
+    let entry = st
+        .registry
+        .get(&id)
+        .ok_or_else(|| ApiError::not_found("source script not found"))?;
     let content = tokio::fs::read_to_string(&entry.script_path)
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -255,7 +274,11 @@ async fn upload_source(State(st): S, mut mp: Multipart) -> ApiResult<Json<Value>
     let mut id: Option<String> = None;
     let mut file: Option<(String, Vec<u8>)> = None;
     let mut content: Option<String> = None;
-    while let Some(field) = mp.next_field().await.map_err(|e| ApiError::bad_request(e.to_string()))? {
+    while let Some(field) = mp
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+    {
         match field.name() {
             Some("id") => id = Some(field.text().await.map_err(|e| ApiError::bad_request(e.to_string()))?),
             Some("content") => content = Some(field.text().await.map_err(|e| ApiError::bad_request(e.to_string()))?),
@@ -268,8 +291,19 @@ async fn upload_source(State(st): S, mut mp: Multipart) -> ApiResult<Json<Value>
         }
     }
     let derive_id = |name: &str| {
-        let stem = std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-        stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect::<String>()
+        let stem = std::path::Path::new(name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        stem.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
     };
     let id = id
         .map(|s| s.trim().to_string())
@@ -277,7 +311,9 @@ async fn upload_source(State(st): S, mut mp: Multipart) -> ApiResult<Json<Value>
         .or_else(|| file.as_ref().map(|(n, _)| derive_id(n)))
         .ok_or_else(|| ApiError::bad_request("missing source id"))?;
     if !valid_id(&id) || id == "reload" {
-        return Err(ApiError::bad_request("invalid source id (use lowercase letters, digits, - and _)"));
+        return Err(ApiError::bad_request(
+            "invalid source id (use lowercase letters, digits, - and _)",
+        ));
     }
     let reg = st.registry.clone();
     let id2 = id.clone();
@@ -316,7 +352,9 @@ async fn delete_source(State(st): S, Path(id): Path<String>, Query(q): Query<Del
     }
     let reg = st.registry.clone();
     let id2 = id.clone();
-    tokio::task::spawn_blocking(move || reg.remove(&id2)).await?.map_err(ApiError::bad_request)?;
+    tokio::task::spawn_blocking(move || reg.remove(&id2))
+        .await?
+        .map_err(ApiError::bad_request)?;
     if q.purge.unwrap_or(false) {
         db::delete_source_data(&st.db, &id).await?;
     }
@@ -333,7 +371,14 @@ async fn fetch_once(State(st): S, Path(id): Path<String>, body: Option<Json<Fetc
     let body = body.map(|b| b.0).unwrap_or_default();
     let (run_id, handle) = st
         .crawler
-        .start(&id, RunRequest { mode: RunMode::Manual, from_start: body.from_start, scheduled: false })
+        .start(
+            &id,
+            RunRequest {
+                mode: RunMode::Manual,
+                from_start: body.from_start,
+                scheduled: false,
+            },
+        )
         .await?;
     handle.await?;
     let run = db::get_run(&st.db, run_id).await?;
@@ -350,7 +395,17 @@ async fn start_crawl(State(st): S, Path(id): Path<String>, body: Option<Json<Cra
     if mode == RunMode::Manual {
         return Err(ApiError::bad_request("use /fetch for manual single page runs"));
     }
-    let (run_id, _) = st.crawler.start(&id, RunRequest { mode, from_start: false, scheduled: false }).await?;
+    let (run_id, _) = st
+        .crawler
+        .start(
+            &id,
+            RunRequest {
+                mode,
+                from_start: false,
+                scheduled: false,
+            },
+        )
+        .await?;
     Ok(Json(json!({ "run_id": run_id })))
 }
 
@@ -377,7 +432,9 @@ async fn reset_state(State(st): S, Path(id): Path<String>) -> ApiResult<Json<Val
 
 async fn reapply_filter(State(st): S, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let (checked, ignored, visible) = st.crawler.reapply_filter(&id).await?;
-    Ok(Json(json!({ "checked": checked, "newly_ignored": ignored, "newly_visible": visible })))
+    Ok(Json(
+        json!({ "checked": checked, "newly_ignored": ignored, "newly_visible": visible }),
+    ))
 }
 
 async fn delete_videos(State(st): S, Path(id): Path<String>) -> ApiResult<Json<Value>> {
@@ -390,11 +447,22 @@ async fn delete_videos(State(st): S, Path(id): Path<String>) -> ApiResult<Json<V
 }
 
 async fn get_asset(State(st): S, Path((id, path)): Path<(String, String)>) -> ApiResult<Response> {
-    let entry = st.registry.get(&id).ok_or_else(|| ApiError::not_found("source not found"))?;
+    let entry = st
+        .registry
+        .get(&id)
+        .ok_or_else(|| ApiError::not_found("source not found"))?;
     let p = script::modules::resolve_asset(&entry.dir, &path).map_err(ApiError::bad_request)?;
-    let bytes = tokio::fs::read(&p).await.map_err(|_| ApiError::not_found("asset not found"))?;
+    let bytes = tokio::fs::read(&p)
+        .await
+        .map_err(|_| ApiError::not_found("asset not found"))?;
     let mime = mime_guess::from_path(&p).first_or_octet_stream();
-    Ok(([(header::CONTENT_TYPE, mime.to_string()), (header::CACHE_CONTROL, "max-age=300".into())], Body::from(bytes))
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (header::CACHE_CONTROL, "max-age=300".into()),
+        ],
+        Body::from(bytes),
+    )
         .into_response())
 }
 
@@ -407,7 +475,10 @@ async fn list_videos(State(st): S, Query(q): Query<db::VideoQuery>) -> ApiResult
 }
 
 async fn get_video(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<db::Video>> {
-    db::get_video(&st.db, id).await?.map(Json).ok_or_else(|| ApiError::not_found("video not found"))
+    db::get_video(&st.db, id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("video not found"))
 }
 
 #[derive(Deserialize)]
@@ -417,7 +488,9 @@ struct PatchVideo {
 }
 
 async fn patch_video(State(st): S, Path(id): Path<i64>, Json(b): Json<PatchVideo>) -> ApiResult<Json<db::Video>> {
-    db::get_video(&st.db, id).await?.ok_or_else(|| ApiError::not_found("video not found"))?;
+    db::get_video(&st.db, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("video not found"))?;
     // a manual decision always wins over the script's filter
     db::set_video_ignored(&st.db, id, b.ignored, Some("manual"), b.reason.as_deref()).await?;
     get_video(State(st), Path(id)).await
@@ -430,9 +503,14 @@ struct RunsQuery {
 }
 
 async fn list_runs(State(st): S, Query(q): Query<RunsQuery>) -> ApiResult<Json<Vec<db::RunRow>>> {
-    Ok(Json(db::list_runs(&st.db, q.source.as_deref(), q.limit.unwrap_or(25).clamp(1, 200)).await?))
+    Ok(Json(
+        db::list_runs(&st.db, q.source.as_deref(), q.limit.unwrap_or(25).clamp(1, 200)).await?,
+    ))
 }
 
 async fn get_run(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<db::RunRow>> {
-    db::get_run(&st.db, id).await?.map(Json).ok_or_else(|| ApiError::not_found("run not found"))
+    db::get_run(&st.db, id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("run not found"))
 }

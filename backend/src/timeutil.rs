@@ -37,7 +37,14 @@ const NAIVE_DT_FORMATS: &[&str] = &[
 ];
 
 const NAIVE_DATE_FORMATS: &[&str] = &[
-    "%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d/%m/%Y", "%B %d, %Y", "%b %d, %Y", "%d %B %Y", "%d %b %Y",
+    "%Y-%m-%d",
+    "%Y/%m/%d",
+    "%d.%m.%Y",
+    "%d/%m/%Y",
+    "%B %d, %Y",
+    "%b %d, %Y",
+    "%d %B %Y",
+    "%d %b %Y",
 ];
 
 /// Parse a date/time in many common formats (RFC 3339, RFC 2822, ISO-like,
@@ -53,7 +60,12 @@ pub fn parse_any(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc2822(s) {
         return Some(dt.with_timezone(&Utc));
     }
-    for f in ["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d %H:%M:%S%z", "%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S %z"] {
+    for f in [
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%d %H:%M:%S%z",
+        "%Y-%m-%dT%H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S %z",
+    ] {
         if let Ok(dt) = DateTime::parse_from_str(s, f) {
             return Some(dt.with_timezone(&Utc));
         }
@@ -174,8 +186,14 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(fmt(parse_any("2024-01-02T03:04:05+01:00").unwrap()), "2024-01-02T02:04:05Z");
-        assert_eq!(fmt(parse_any("Tue, 1 Jul 2003 10:52:37 +0200").unwrap()), "2003-07-01T08:52:37Z");
+        assert_eq!(
+            fmt(parse_any("2024-01-02T03:04:05+01:00").unwrap()),
+            "2024-01-02T02:04:05Z"
+        );
+        assert_eq!(
+            fmt(parse_any("Tue, 1 Jul 2003 10:52:37 +0200").unwrap()),
+            "2003-07-01T08:52:37Z"
+        );
         assert_eq!(fmt(parse_any("2024-05-06").unwrap()), "2024-05-06T00:00:00Z");
         assert_eq!(fmt(parse_any("1700000000").unwrap()), "2023-11-14T22:13:20Z");
         let rel = parse_any("3 days ago").unwrap();

@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use crate::db::{self, Db, RunProgress, VideoInput};
 use crate::registry::{Registry, SourceEntry};
-use crate::script::{self, host, LoadedScript};
+use crate::script::{self, LoadedScript, host};
 use crate::timeutil;
 
 /// App level crawl settings, stored per source.
@@ -156,21 +156,34 @@ struct Page {
 
 fn parse_page(j: Json) -> Result<Page, String> {
     match j {
-        Json::Array(videos) => Ok(Page { videos, next_cursor: Json::Null, state: None }),
+        Json::Array(videos) => Ok(Page {
+            videos,
+            next_cursor: Json::Null,
+            state: None,
+        }),
         Json::Object(mut o) => {
             let videos = match o.remove("videos") {
                 Some(Json::Array(v)) => v,
                 Some(Json::Null) | None => vec![],
                 Some(_) => return Err("`videos` must be a vector".into()),
             };
-            let mut next_cursor = o.remove("next_cursor").or_else(|| o.remove("cursor")).unwrap_or(Json::Null);
+            let mut next_cursor = o
+                .remove("next_cursor")
+                .or_else(|| o.remove("cursor"))
+                .unwrap_or(Json::Null);
             if o.get("has_more").and_then(|v| v.as_bool()) == Some(false) {
                 next_cursor = Json::Null;
             }
             let state = o.remove("state");
-            Ok(Page { videos, next_cursor, state })
+            Ok(Page {
+                videos,
+                next_cursor,
+                state,
+            })
         }
-        other => Err(format!("`fetch` must return an object `#{{ videos, next_cursor, state }}`, got {other}")),
+        other => Err(format!(
+            "`fetch` must return an object `#{{ videos, next_cursor, state }}`, got {other}"
+        )),
     }
 }
 
@@ -203,7 +216,11 @@ pub fn normalize_video(v: &Json) -> Result<VideoInput, String> {
     };
     let tags = match o.get("tags") {
         Some(Json::Array(a)) => a.iter().filter_map(|t| json_str(Some(t))).collect(),
-        Some(Json::String(s)) => s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+        Some(Json::String(s)) => s
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect(),
         _ => vec![],
     };
     let extra = match o.get("extra") {
@@ -277,7 +294,11 @@ pub struct DryRunResult {
 
 impl Crawler {
     pub fn new(db: Db, registry: Arc<Registry>) -> Self {
-        Self { db, registry, active: Mutex::new(HashMap::new()) }
+        Self {
+            db,
+            registry,
+            active: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn active_runs(&self) -> Vec<ActiveRun> {
@@ -310,7 +331,9 @@ impl Crawler {
             Err(e) => return Err(CrawlError::NotLoaded(source_id.to_string(), e.clone())),
         };
         db::ensure_source(&self.db, source_id).await?;
-        let row = db::get_source(&self.db, source_id).await?.ok_or_else(|| CrawlError::NotFound(source_id.into()))?;
+        let row = db::get_source(&self.db, source_id)
+            .await?
+            .ok_or_else(|| CrawlError::NotFound(source_id.into()))?;
         let config = script::effective_config(&script.meta.default_config, &row.config_json());
         let last_run = match db::last_finished_run(&self.db, source_id).await? {
             Some(r) => json!({
@@ -388,7 +411,13 @@ impl Crawler {
                 Err(e) if cancel.load(Ordering::Relaxed) => ("cancelled", Some("cancelled".to_string()), Some(e)),
                 Err(e) => ("error", None, Some(e)),
             };
-            if let Err(e) = rt.block_on(db::finish_run(&this.db, run_id, status, stop_reason.as_deref(), error.as_deref())) {
+            if let Err(e) = rt.block_on(db::finish_run(
+                &this.db,
+                run_id,
+                status,
+                stop_reason.as_deref(),
+                error.as_deref(),
+            )) {
                 tracing::error!("failed to finish run {run_id}: {e}");
             }
             tracing::info!(source = %id, run = run_id, status, stop_reason = ?stop_reason, error = ?error, "run finished");
@@ -407,7 +436,16 @@ impl Crawler {
         req: &RunRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<String, String> {
-        let RunInputs { entry, script, config, settings, mut state, cursor, last_run, catalog } = inputs;
+        let RunInputs {
+            entry,
+            script,
+            config,
+            settings,
+            mut state,
+            cursor,
+            last_run,
+            catalog,
+        } = inputs;
         let mut vm = self.registry.engine.vm(&script.compiled);
         let host_ctx = host::HostCtx::new(source_id, &entry.dir, script.meta.user_agent.as_deref(), cancel.clone())
             .map_err(|e| e.to_string())?;
@@ -434,7 +472,11 @@ impl Crawler {
                 format!(
                     "starting {} run (cursor: {}, max pages: {max_pages})",
                     req.mode.as_str(),
-                    if cursor.is_null() { "start".to_string() } else { cursor.to_string() }
+                    if cursor.is_null() {
+                        "start".to_string()
+                    } else {
+                        cursor.to_string()
+                    }
                 ),
             );
             let flush = |progress: &RunProgress| {
@@ -481,7 +523,9 @@ impl Crawler {
                                             v.ignore_reason = reason;
                                         }
                                     }
-                                    Err(e) => host::log("warn", format!("should_ignore failed for {}: {e}", v.external_id)),
+                                    Err(e) => {
+                                        host::log("warn", format!("should_ignore failed for {}: {e}", v.external_id))
+                                    }
                                 }
                             }
                             videos.push(v);
@@ -496,10 +540,10 @@ impl Crawler {
                 progress.videos_seen += videos.len() as i64;
                 progress.videos_new += stats.new;
                 progress.videos_ignored += videos.iter().filter(|v| v.ignored).count() as i64;
-                if let Some(newest) = videos.iter().filter_map(|v| v.published_at.clone()).max() {
-                    if progress.newest_published_at.as_ref().is_none_or(|n| &newest > n) {
-                        progress.newest_published_at = Some(newest);
-                    }
+                if let Some(newest) = videos.iter().filter_map(|v| v.published_at.clone()).max()
+                    && progress.newest_published_at.as_ref().is_none_or(|n| &newest > n)
+                {
+                    progress.newest_published_at = Some(newest);
                 }
 
                 if let Some(s) = page.state {
@@ -533,7 +577,10 @@ impl Crawler {
                 let reason = if page.next_cursor.is_null() {
                     Some("no more pages".to_string())
                 } else if reached_age {
-                    Some(format!("reached videos older than {} days", settings.max_video_age_days))
+                    Some(format!(
+                        "reached videos older than {} days",
+                        settings.max_video_age_days
+                    ))
                 } else if req.mode == RunMode::Update
                     && settings.stop_after_known_pages > 0
                     && known_streak >= settings.stop_after_known_pages
@@ -554,10 +601,8 @@ impl Crawler {
                     break r;
                 }
                 flush(&progress);
-                if settings.page_delay_ms > 0 {
-                    if host::sleep_cancellable(settings.page_delay_ms).is_err() {
-                        break "cancelled".to_string();
-                    }
+                if settings.page_delay_ms > 0 && host::sleep_cancellable(settings.page_delay_ms).is_err() {
+                    break "cancelled".to_string();
                 }
             };
             Ok(stop_reason)
@@ -571,7 +616,16 @@ impl Crawler {
         let engine_reg = self.registry.clone();
         let id = source_id.to_string();
         tokio::task::spawn_blocking(move || {
-            let RunInputs { entry, script, config, state, cursor: stored, last_run, catalog, .. } = inputs;
+            let RunInputs {
+                entry,
+                script,
+                config,
+                state,
+                cursor: stored,
+                last_run,
+                catalog,
+                ..
+            } = inputs;
             let cursor = cursor.unwrap_or(stored);
             let mut vm = engine_reg.engine.vm(&script.compiled);
             let cancel = Arc::new(AtomicBool::new(false));
@@ -629,7 +683,10 @@ impl Crawler {
                     http_requests: 0,
                 }
             });
-            Ok(DryRunResult { http_requests: host_ctx.http_requests, ..out })
+            Ok(DryRunResult {
+                http_requests: host_ctx.http_requests,
+                ..out
+            })
         })
         .await
         .map_err(|e| CrawlError::Other(e.to_string()))?
@@ -640,7 +697,9 @@ impl Crawler {
     pub async fn reapply_filter(&self, source_id: &str) -> Result<(usize, usize, usize), CrawlError> {
         let inputs = self.inputs(source_id).await?;
         if !inputs.script.meta.has_filter {
-            return Err(CrawlError::Other("script does not export `should_ignore(video, ctx)`".into()));
+            return Err(CrawlError::Other(
+                "script does not export `should_ignore(video, ctx)`".into(),
+            ));
         }
         let videos = db::script_controlled_videos(&self.db, source_id).await?;
         let reg = self.registry.clone();
@@ -705,14 +764,25 @@ impl Crawler {
             }
             let due = match row.last_auto_run_at.as_deref().and_then(timeutil::parse_any) {
                 Some(last) => {
-                    timeutil::now() - last >= chrono::Duration::minutes(settings.schedule_interval_minutes.max(5) as i64)
+                    timeutil::now() - last
+                        >= chrono::Duration::minutes(settings.schedule_interval_minutes.max(5) as i64)
                 }
                 None => true,
             };
             if !due || self.active_run(&row.id).is_some() {
                 continue;
             }
-            match self.start(&row.id, RunRequest { mode: RunMode::Update, from_start: true, scheduled: true }).await {
+            match self
+                .start(
+                    &row.id,
+                    RunRequest {
+                        mode: RunMode::Update,
+                        from_start: true,
+                        scheduled: true,
+                    },
+                )
+                .await
+            {
                 Ok((run_id, _)) => tracing::info!(source = %row.id, run_id, "started scheduled update"),
                 Err(e) => tracing::warn!(source = %row.id, "scheduled update not started: {e}"),
             }
@@ -746,6 +816,9 @@ mod tests {
         assert_eq!(interpret_ignore(&json!(false)), None);
         assert_eq!(interpret_ignore(&json!(null)), None);
         assert_eq!(interpret_ignore(&json!("too short")), Some(Some("too short".into())));
-        assert_eq!(interpret_ignore(&json!({"ignore": true, "reason": "x"})), Some(Some("x".into())));
+        assert_eq!(
+            interpret_ignore(&json!({"ignore": true, "reason": "x"})),
+            Some(Some("x".into()))
+        );
     }
 }

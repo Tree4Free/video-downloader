@@ -81,7 +81,10 @@ pub async fn ensure_source(db: &Db, id: &str) -> sqlx::Result<()> {
 }
 
 pub async fn get_source(db: &Db, id: &str) -> sqlx::Result<Option<SourceRow>> {
-    sqlx::query_as("SELECT * FROM sources WHERE id = ?").bind(id).fetch_optional(db).await
+    sqlx::query_as("SELECT * FROM sources WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await
 }
 
 pub async fn list_sources(db: &Db) -> sqlx::Result<Vec<SourceRow>> {
@@ -119,7 +122,11 @@ pub async fn set_source_enabled(db: &Db, id: &str, enabled: bool) -> sqlx::Resul
 }
 
 pub async fn set_source_state(db: &Db, id: &str, state: Option<&Json>, cursor: &Json) -> sqlx::Result<()> {
-    let cursor = if cursor.is_null() { None } else { Some(cursor.to_string()) };
+    let cursor = if cursor.is_null() {
+        None
+    } else {
+        Some(cursor.to_string())
+    };
     match state {
         Some(state) => {
             sqlx::query("UPDATE sources SET state = ?, resume_cursor = ? WHERE id = ?")
@@ -129,7 +136,13 @@ pub async fn set_source_state(db: &Db, id: &str, state: Option<&Json>, cursor: &
                 .execute(db)
                 .await?
         }
-        None => sqlx::query("UPDATE sources SET resume_cursor = ? WHERE id = ?").bind(cursor).bind(id).execute(db).await?,
+        None => {
+            sqlx::query("UPDATE sources SET resume_cursor = ? WHERE id = ?")
+                .bind(cursor)
+                .bind(id)
+                .execute(db)
+                .await?
+        }
     };
     Ok(())
 }
@@ -153,21 +166,38 @@ pub async fn set_last_run(db: &Db, id: &str, auto: bool) -> sqlx::Result<()> {
             .execute(db)
             .await?;
     } else {
-        sqlx::query("UPDATE sources SET last_run_at = ? WHERE id = ?").bind(&now).bind(id).execute(db).await?;
+        sqlx::query("UPDATE sources SET last_run_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(id)
+            .execute(db)
+            .await?;
     }
     Ok(())
 }
 
 pub async fn delete_source_data(db: &Db, id: &str) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
-    sqlx::query("DELETE FROM videos WHERE source_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM runs WHERE source_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM sources WHERE id = ?").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM videos WHERE source_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM runs WHERE source_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sources WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await
 }
 
 pub async fn delete_source_videos(db: &Db, id: &str) -> sqlx::Result<u64> {
-    Ok(sqlx::query("DELETE FROM videos WHERE source_id = ?").bind(id).execute(db).await?.rows_affected())
+    Ok(sqlx::query("DELETE FROM videos WHERE source_id = ?")
+        .bind(id)
+        .execute(db)
+        .await?
+        .rows_affected())
 }
 
 #[derive(Debug, Clone, Default, Serialize, FromRow)]
@@ -201,7 +231,10 @@ pub async fn source_stats_one(db: &Db, id: &str) -> sqlx::Result<SourceStats> {
     .bind(id)
     .fetch_optional(db)
     .await?;
-    Ok(s.unwrap_or(SourceStats { source_id: id.to_string(), ..Default::default() }))
+    Ok(s.unwrap_or(SourceStats {
+        source_id: id.to_string(),
+        ..Default::default()
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -447,12 +480,19 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
     }
     if let Some(text) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         where_.push("(title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')");
-        let pat = format!("%{}%", text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let pat = format!(
+            "%{}%",
+            text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+        );
         binds.push(pat.clone());
         binds.push(pat.clone());
         binds.push(pat);
     }
-    let where_sql = if where_.is_empty() { String::new() } else { format!("WHERE {}", where_.join(" AND ")) };
+    let where_sql = if where_.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", where_.join(" AND "))
+    };
     let order = match q.sort.as_deref() {
         Some("cataloged") => "first_seen_at DESC, id DESC",
         Some("title") => "title COLLATE NOCASE ASC, id ASC",
@@ -475,11 +515,19 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
         lq = lq.bind(b);
     }
     let rows = lq.bind(limit).bind(offset).fetch_all(db).await?;
-    Ok(VideoPage { items: rows.into_iter().map(Video::from).collect(), total, limit, offset })
+    Ok(VideoPage {
+        items: rows.into_iter().map(Video::from).collect(),
+        total,
+        limit,
+        offset,
+    })
 }
 
 pub async fn get_video(db: &Db, id: i64) -> sqlx::Result<Option<Video>> {
-    let r: Option<VideoRow> = sqlx::query_as("SELECT * FROM videos WHERE id = ?").bind(id).fetch_optional(db).await?;
+    let r: Option<VideoRow> = sqlx::query_as("SELECT * FROM videos WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
     Ok(r.map(Video::from))
 }
 
@@ -535,13 +583,14 @@ pub struct RunRow {
 }
 
 pub async fn create_run(db: &Db, source_id: &str, mode: &str, trigger: &str) -> sqlx::Result<i64> {
-    let r = sqlx::query("INSERT INTO runs (source_id, mode, trigger, status, started_at) VALUES (?, ?, ?, 'running', ?)")
-        .bind(source_id)
-        .bind(mode)
-        .bind(trigger)
-        .bind(now_str())
-        .execute(db)
-        .await?;
+    let r =
+        sqlx::query("INSERT INTO runs (source_id, mode, trigger, status, started_at) VALUES (?, ?, ?, 'running', ?)")
+            .bind(source_id)
+            .bind(mode)
+            .bind(trigger)
+            .bind(now_str())
+            .execute(db)
+            .await?;
     Ok(r.last_insert_rowid())
 }
 
@@ -590,7 +639,10 @@ pub async fn finish_run(
 }
 
 pub async fn get_run(db: &Db, id: i64) -> sqlx::Result<Option<RunRow>> {
-    sqlx::query_as("SELECT * FROM runs WHERE id = ?").bind(id).fetch_optional(db).await
+    sqlx::query_as("SELECT * FROM runs WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await
 }
 
 pub async fn list_runs(db: &Db, source_id: Option<&str>, limit: i64) -> sqlx::Result<Vec<RunRow>> {
@@ -598,12 +650,21 @@ pub async fn list_runs(db: &Db, source_id: Option<&str>, limit: i64) -> sqlx::Re
     let base = "SELECT id, source_id, mode, trigger, status, started_at, finished_at, pages, videos_seen, videos_new,
                 videos_ignored, newest_published_at, stop_reason, error, '' AS log FROM runs";
     match source_id {
-        Some(s) => sqlx::query_as(sqlx::AssertSqlSafe(format!("{base} WHERE source_id = ? ORDER BY id DESC LIMIT ?")))
+        Some(s) => {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{base} WHERE source_id = ? ORDER BY id DESC LIMIT ?"
+            )))
             .bind(s)
             .bind(limit)
             .fetch_all(db)
-            .await,
-        None => sqlx::query_as(sqlx::AssertSqlSafe(format!("{base} ORDER BY id DESC LIMIT ?"))).bind(limit).fetch_all(db).await,
+            .await
+        }
+        None => {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("{base} ORDER BY id DESC LIMIT ?")))
+                .bind(limit)
+                .fetch_all(db)
+                .await
+        }
     }
 }
 

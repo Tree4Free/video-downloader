@@ -29,7 +29,9 @@ pub struct Registry {
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 /// Latest modification time of the files directly inside `dir`.
@@ -47,7 +49,11 @@ fn fingerprint(dir: &Path) -> SystemTime {
 
 impl Registry {
     pub fn new(engine: Arc<Engine>, dir: PathBuf) -> Self {
-        Self { engine, dir, entries: RwLock::new(BTreeMap::new()) }
+        Self {
+            engine,
+            dir,
+            entries: RwLock::new(BTreeMap::new()),
+        }
     }
 
     pub fn list(&self) -> Vec<Arc<SourceEntry>> {
@@ -66,7 +72,13 @@ impl Registry {
             Ok(l) => tracing::info!("loaded source `{id}` ({} v{})", l.meta.name, l.meta.version),
             Err(e) => tracing::warn!("failed to load source `{id}`: {e}"),
         }
-        Some(SourceEntry { id: id.to_string(), dir: dir.to_path_buf(), script_path, fingerprint: fp, loaded })
+        Some(SourceEntry {
+            id: id.to_string(),
+            dir: dir.to_path_buf(),
+            script_path,
+            fingerprint: fp,
+            loaded,
+        })
     }
 
     /// Rescan the sources directory. Unchanged sources are kept, changed ones
@@ -82,15 +94,19 @@ impl Registry {
             let id = e.file_name().to_string_lossy().into_owned();
             if !valid_id(&id) {
                 if !id.starts_with('.') {
-                    tracing::warn!("ignoring source directory with invalid id `{id}` (use lowercase letters, digits, - and _)");
+                    tracing::warn!(
+                        "ignoring source directory with invalid id `{id}` (use lowercase letters, digits, - and _)"
+                    );
                 }
                 continue;
             }
-            if let Some(existing) = self.get(&id) {
-                if !force && existing.fingerprint == fingerprint(&path) && existing.script_path.exists() {
-                    found.insert(id, existing);
-                    continue;
-                }
+            if let Some(existing) = self.get(&id)
+                && !force
+                && existing.fingerprint == fingerprint(&path)
+                && existing.script_path.exists()
+            {
+                found.insert(id, existing);
+                continue;
             }
             if let Some(entry) = self.load_entry(&id, &path) {
                 found.insert(id, Arc::new(entry));
@@ -104,10 +120,11 @@ impl Registry {
     pub fn refresh(&self, id: &str) -> Option<Arc<SourceEntry>> {
         let dir = self.dir.join(id);
         let current = self.get(id);
-        if let Some(c) = &current {
-            if c.fingerprint == fingerprint(&dir) && c.script_path.exists() {
-                return current;
-            }
+        if let Some(c) = &current
+            && c.fingerprint == fingerprint(&dir)
+            && c.script_path.exists()
+        {
+            return current;
         }
         match self.load_entry(id, &dir) {
             Some(e) => {
@@ -159,9 +176,14 @@ impl Registry {
             if f.is_dir() {
                 continue;
             }
-            let Some(name) = f.enclosed_name() else { return Err(format!("unsafe path in zip: {:?}", f.name())) };
+            let Some(name) = f.enclosed_name() else {
+                return Err(format!("unsafe path in zip: {:?}", f.name()));
+            };
             let mut buf = Vec::new();
-            f.by_ref().take(64 * 1024 * 1024).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            f.by_ref()
+                .take(64 * 1024 * 1024)
+                .read_to_end(&mut buf)
+                .map_err(|e| e.to_string())?;
             total += buf.len();
             if total > 256 * 1024 * 1024 {
                 return Err("zip content too large".into());
@@ -169,12 +191,20 @@ impl Registry {
             files.push((name, buf));
         }
         // strip a common top level directory
-        let first_components: std::collections::HashSet<_> =
-            files.iter().filter_map(|(p, _)| p.components().next().map(|c| c.as_os_str().to_owned())).collect();
+        let first_components: std::collections::HashSet<_> = files
+            .iter()
+            .filter_map(|(p, _)| p.components().next().map(|c| c.as_os_str().to_owned()))
+            .collect();
         let strip = files.iter().all(|(p, _)| p.components().count() > 1) && first_components.len() == 1;
         let files: Vec<(PathBuf, Vec<u8>)> = files
             .into_iter()
-            .map(|(p, b)| if strip { (p.components().skip(1).collect(), b) } else { (p, b) })
+            .map(|(p, b)| {
+                if strip {
+                    (p.components().skip(1).collect(), b)
+                } else {
+                    (p, b)
+                }
+            })
             .filter(|(p, _)| !p.as_os_str().is_empty())
             .collect();
         let script = files

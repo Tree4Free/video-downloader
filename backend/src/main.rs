@@ -3,9 +3,9 @@ mod crawler;
 mod db;
 mod registry;
 mod script;
-mod timeutil;
 #[cfg(test)]
 mod tests;
+mod timeutil;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,7 +52,9 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let data_dir = env_path("DATA_DIR", "./data");
-    let sources_dir = std::env::var("SOURCES_DIR").map(PathBuf::from).unwrap_or_else(|_| data_dir.join("sources"));
+    let sources_dir = std::env::var("SOURCES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_dir.join("sources"));
     let static_dir = env_path("STATIC_DIR", "../frontend/dist");
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
 
@@ -95,7 +97,7 @@ async fn main() -> anyhow::Result<()> {
                 }
                 crawler.run_due_schedules().await;
                 n += 1;
-                if n % 120 == 0 {
+                if n.is_multiple_of(120) {
                     let _ = db::prune_runs(&db, 200).await;
                 }
             }

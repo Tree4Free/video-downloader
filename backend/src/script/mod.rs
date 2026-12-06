@@ -49,7 +49,10 @@ impl Engine {
     /// Compile a script. On failure returns the rendered diagnostics.
     pub fn compile(&self, path: &Path) -> Result<Compiled, String> {
         let content = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "source.rn".into());
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "source.rn".into());
         self.compile_str(&name, &content)
     }
 
@@ -68,14 +71,20 @@ impl Engine {
                 if !diagnostics.is_empty() {
                     tracing::warn!("{}", render_diagnostics(&diagnostics, &sources));
                 }
-                Ok(Compiled { unit: Arc::new(unit), sources: Arc::new(sources) })
+                Ok(Compiled {
+                    unit: Arc::new(unit),
+                    sources: Arc::new(sources),
+                })
             }
             Err(_) => Err(render_diagnostics(&diagnostics, &sources)),
         }
     }
 
     pub fn vm(&self, compiled: &Compiled) -> ScriptVm {
-        ScriptVm { vm: Vm::new(self.runtime.clone(), compiled.unit.clone()), sources: compiled.sources.clone() }
+        ScriptVm {
+            vm: Vm::new(self.runtime.clone(), compiled.unit.clone()),
+            sources: compiled.sources.clone(),
+        }
     }
 }
 
@@ -127,7 +136,10 @@ impl ScriptVm {
         let value = result.map_err(|e| {
             let mut out = rune::termcolor::NoColor::new(Vec::new());
             match e.emit(&mut out, &self.sources) {
-                Ok(()) => format!("`{name}` failed: {e}\n{}", String::from_utf8_lossy(&out.into_inner()).trim_end()),
+                Ok(()) => format!(
+                    "`{name}` failed: {e}\n{}",
+                    String::from_utf8_lossy(&out.into_inner()).trim_end()
+                ),
                 Err(_) => format!("`{name}` failed: {e}"),
             }
         })?;
@@ -162,7 +174,9 @@ fn read_json_asset(dir: &Path, name: &str) -> Result<Option<Json>, String> {
         return Ok(None);
     }
     let s = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {name}: {e}"))?;
-    serde_json::from_str(&s).map(Some).map_err(|e| format!("invalid JSON in {name}: {e}"))
+    serde_json::from_str(&s)
+        .map(Some)
+        .map_err(|e| format!("invalid JSON in {name}: {e}"))
 }
 
 /// Collects `default` values of top level schema properties.
@@ -257,7 +271,10 @@ pub fn effective_config(defaults: &Json, stored: &Json) -> Json {
 }
 
 pub fn script_file_in(dir: &Path) -> Option<PathBuf> {
-    ["source.rn", "main.rn"].iter().map(|n| dir.join(n)).find(|p| p.is_file())
+    ["source.rn", "main.rn"]
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -286,7 +303,10 @@ pub fn fetch(ctx) {
             .unwrap();
         let mut vm = engine.vm(&unit);
         let out = vm
-            .call("fetch", vec![serde_json::json!({ "cursor": null, "config": { "page": 3 } })])
+            .call(
+                "fetch",
+                vec![serde_json::json!({ "cursor": null, "config": { "page": 3 } })],
+            )
             .unwrap();
         assert_eq!(out["c"], "none");
         assert_eq!(out["is_none"], true);
@@ -296,7 +316,9 @@ pub fn fetch(ctx) {
         assert_eq!(out["cap"], serde_json::json!(["12:34", "12", "34"]));
         assert_eq!(out["dur"], 60);
         assert_eq!(out["joined"], "https://x.org/c");
-        let out = vm.call("fetch", vec![serde_json::json!({ "cursor": 5, "config": {} })]).unwrap();
+        let out = vm
+            .call("fetch", vec![serde_json::json!({ "cursor": 5, "config": {} })])
+            .unwrap();
         assert_eq!(out["c"], "some 5");
     }
 }

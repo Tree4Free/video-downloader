@@ -17,9 +17,9 @@ RUN touch src/main.rs && cargo build --release
 
 # ---- runtime ----
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 1000 --home /data app
+# CA certificates for outgoing HTTPS requests of source scripts
+COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN useradd --system --uid 1000 --home /data app
 WORKDIR /app
 COPY --from=backend /app/backend/target/release/video-downloader /app/video-downloader
 COPY --from=frontend /app/frontend/dist /app/static
@@ -34,5 +34,5 @@ RUN mkdir -p /data && chown app /data
 USER app
 VOLUME ["/data"]
 EXPOSE 8080
-ENTRYPOINT ["/usr/bin/tini", "--"]
+STOPSIGNAL SIGTERM
 CMD ["/app/video-downloader"]
