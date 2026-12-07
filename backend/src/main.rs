@@ -5,6 +5,7 @@ mod registry;
 mod script;
 #[cfg(test)]
 mod tests;
+mod thumbs;
 mod timeutil;
 
 use std::path::PathBuf;
@@ -104,7 +105,21 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    let state = Arc::new(api::AppState { db, registry, crawler });
+    let thumb_cache = match std::env::var("THUMBNAIL_CACHE").as_deref() {
+        Ok("0") | Ok("false") | Ok("off") => None,
+        _ => Some(
+            std::env::var("THUMBNAIL_CACHE_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| data_dir.join("thumbnails")),
+        ),
+    };
+    let thumbs = Arc::new(thumbs::ThumbnailProxy::new(thumb_cache)?);
+    let state = Arc::new(api::AppState {
+        db,
+        registry,
+        crawler,
+        thumbs,
+    });
     let index = static_dir.join("index.html");
     let app = api::router(state)
         .fallback_service(ServeDir::new(&static_dir).fallback(ServeFile::new(index)))
