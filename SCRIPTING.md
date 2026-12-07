@@ -92,6 +92,16 @@ the UI are never changed by the script.
 * **Backfill** — like update, but continues from the stored cursor and does not stop on
   known pages (use it to walk back into the history).
 
+All `time` functions return RFC 3339 UTC strings (or `None` if the input could not be parsed).
+`time::parse` (and `published_at` normalization) tries the fixed formats first and
+falls back to `parse_human`.
+
+## Using Rust crates
+
+Scripts cannot import Rust crates themselves: Rune code can only call functions the app
+registers. To make a crate available, add it to `backend/Cargo.toml` and expose a wrapper
+function in `backend/src/script/modules.rs` (see `time::parse_human` for an example).
+
 ## `null` handling
 
 JSON `null` values arrive as `None`; present values are passed as plain values (not
@@ -108,7 +118,7 @@ All fallible functions return `Result`, so use `?`.
 | `html` | `query(html, css) -> [#{ tag, text, html, inner_html, attrs }]`, `query_first(html, css) -> Option`, `attrs(html, css, attr)`, `texts(html, css)`, `text(html)` |
 | `xml` | `parse(text) -> node`, `find_all(text, name)`, `find(node, name)`, `child(node, name)`, `children(node, name)`, `child_text(node, name)`; node = `#{ name, namespace, attrs, text, children }` (local names) |
 | `json` | `parse(s)`, `stringify(v)`, `stringify_pretty(v)` |
-| `time` | `now()`, `now_unix()`, `from_unix(i)`, `unix(s)`, `parse(s)`, `parse_format(s, fmt)`, `parse_relative(s)`, `parse_duration(s)`, `format(s, fmt)`, `add_seconds(s, n)`, `age_days(s)` |
+| `time` | `now()`, `now_unix()`, `from_unix(i)`, `unix(s)`, `parse(s)`, `parse_format(s, fmt)`, `parse_relative(s)`, `parse_human(s)` (natural language via [human-date-parser](https://crates.io/crates/human-date-parser), e.g. `"last friday at 19:45"`, `"in 3 days"`), `parse_duration(s)`, `format(s, fmt)`, `add_seconds(s, n)`, `age_days(s)` |
 | `url` | `join(base, rel)`, `encode(s)`, `decode(s)`, `query_param(url, key)`, `set_query_param(url, key, value)`, `host(url)`, `path(url)` |
 | `regex` | `is_match(p, t)`, `find(p, t)`, `find_all(p, t)`, `captures(p, t)`, `captures_all(p, t)`, `replace_all(p, t, rep)` |
 | `assets` | `read(path)`, `read_json(path)`, `exists(path)` (relative to the source folder) |

@@ -442,6 +442,8 @@ fn time_module() -> Result<Module, ContextError> {
         timeutil::parse_with_format(s, f).map(timeutil::fmt)
     })
     .build()?;
+    m.function("parse_human", |s: &str| timeutil::parse_human(s).map(timeutil::fmt))
+        .build()?;
     m.function("parse_relative", |s: &str| {
         timeutil::parse_relative(s).map(timeutil::fmt)
     })
