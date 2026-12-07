@@ -20,6 +20,7 @@ pub struct AppState {
     pub db: Db,
     pub registry: Arc<Registry>,
     pub crawler: Arc<Crawler>,
+    pub thumbs: Arc<crate::thumbs::ThumbnailProxy>,
 }
 
 type S = State<Arc<AppState>>;
@@ -90,6 +91,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/sources/{id}/assets/{*path}", get(get_asset))
         .route("/api/videos", get(list_videos))
         .route("/api/videos/{id}", get(get_video).patch(patch_video))
+        .route("/api/videos/{id}/thumbnail", get(get_thumbnail))
         .route("/api/runs", get(list_runs))
         .route(
             "/api/runs/active",
@@ -357,6 +359,7 @@ async fn delete_source(State(st): S, Path(id): Path<String>, Query(q): Query<Del
         .map_err(ApiError::bad_request)?;
     if q.purge.unwrap_or(false) {
         db::delete_source_data(&st.db, &id).await?;
+        st.thumbs.clear_source(&id).await;
     }
     Ok(Json(json!({ "deleted": id })))
 }
@@ -443,6 +446,7 @@ async fn delete_videos(State(st): S, Path(id): Path<String>) -> ApiResult<Json<V
     }
     let n = db::delete_source_videos(&st.db, &id).await?;
     db::reset_source_state(&st.db, &id).await?;
+    st.thumbs.clear_source(&id).await;
     Ok(Json(json!({ "deleted": n })))
 }
 
@@ -479,6 +483,46 @@ async fn get_video(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<db::Vide
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("video not found"))
+}
+
+/// Serves a video's thumbnail through the backend (fetched from the source and
+/// cached on disk). Only URLs stored in the catalog can be requested.
+async fn get_thumbnail(State(st): S, Path(id): Path<i64>) -> ApiResult<Response> {
+    let video = db::get_video(&st.db, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("video not found"))?;
+    let url = video
+        .thumbnail_url
+        .as_deref()
+        .ok_or_else(|| ApiError::not_found("video has no thumbnail"))?;
+    let user_agent = st
+        .registry
+        .get(&video.source_id)
+        .and_then(|e| e.loaded.as_ref().ok().and_then(|l| l.meta.user_agent.clone()));
+    let thumb = st
+        .thumbs
+        .get(&video.source_id, url, Some(&video.url), user_agent.as_deref())
+        .await
+        .map_err(|e| {
+            tracing::debug!("thumbnail of video {id} ({url}): {e}");
+            match e {
+                crate::thumbs::ThumbError::BadUrl => ApiError::not_found(e.to_string()),
+                crate::thumbs::ThumbError::Upstream(_) => ApiError(StatusCode::BAD_GATEWAY, e.to_string()),
+            }
+        })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, thumb.content_type),
+            (header::CACHE_CONTROL, "public, max-age=604800".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; sandbox".to_string(),
+            ),
+        ],
+        Body::from(thumb.data),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

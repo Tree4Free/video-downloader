@@ -19,6 +19,8 @@ React UI.
 * Ignore rules: ignored videos stay cataloged (so they count as known) but are hidden.
 * Per-source configuration forms generated from the script's JSON schema.
 * Run history with logs.
+* Thumbnails are proxied through the backend (`/api/videos/{id}/thumbnail`) with the source's
+  user agent and a `Referer`, and cached on disk, so the browser never contacts the sources.
 
 See [SCRIPTING.md](SCRIPTING.md) for the script API.
 
@@ -38,6 +40,8 @@ the example sources are copied into `data/sources`.
 | `EXAMPLE_SOURCES_DIR` | `/app/example-sources` | copied into an empty sources dir |
 | `STATIC_DIR` | `/app/static` | built frontend |
 | `BIND` | `0.0.0.0:8080` | |
+| `THUMBNAIL_CACHE` | `true` | cache proxied thumbnails on disk (`false` = always fetch from the source) |
+| `THUMBNAIL_CACHE_DIR` | `$DATA_DIR/thumbnails` | |
 
 Prebuilt images are published by GitHub Actions to
 `ghcr.io/<owner>/video-downloader` (`latest` = default branch, plus branch, `sha-…` and

@@ -6,6 +6,13 @@ import { EyeIcon, EyeOffIcon, SearchIcon, SourceIcon, Spinner, VideoIcon } from 
 
 const PAGE = 48
 
+/** Short hash of the thumbnail URL: busts the browser cache when a source changes it. */
+function urlHash(s: string): string {
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0
+  return (h >>> 0).toString(36)
+}
+
 function VideoCard({ video, onChange }: { video: Video; onChange: (v: Video) => void }) {
   const { sources, toast } = useApp()
   const source = sources.find((s) => s.id === video.source_id)
@@ -29,10 +36,10 @@ function VideoCard({ video, onChange }: { video: Video; onChange: (v: Video) => 
       <a href={video.url} target="_blank" rel="noreferrer" className="relative block aspect-video bg-zinc-200 dark:bg-zinc-800">
         {video.thumbnail_url && !imgFailed ? (
           <img
-            src={video.thumbnail_url}
+            // proxied through the backend, which fetches and caches the source's thumbnail
+            src={`/api/videos/${video.id}/thumbnail?v=${urlHash(video.thumbnail_url)}`}
             alt=""
             loading="lazy"
-            referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
             className="h-full w-full object-cover"
           />
