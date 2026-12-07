@@ -19,6 +19,11 @@ React UI.
 * Ignore rules: ignored videos stay cataloged (so they count as known) but are hidden.
 * Per-source configuration forms generated from the script's JSON schema.
 * Run history with logs.
+* Review workflow: every cataloged video starts as *to review*. Switch to **Select** mode, pick
+  the videos you want and press **Schedule N, hide M others** — the selection goes to the
+  **Download queue**, all other videos you have looked at are **hidden** (videos further down
+  that were never loaded are left alone). Hidden videos can be listed and restored at any time,
+  and every bulk action can be undone. Hidden/scheduled videos still count as known for crawls.
 * Thumbnails are proxied through the backend (`/api/videos/{id}/thumbnail`) with the source's
   user agent and a `Referer`, and cached on disk, so the browser never contacts the sources.
 
@@ -71,4 +76,5 @@ cd backend && cargo test                                    # includes end-to-en
 
 ## Roadmap
 
-Collecting is implemented; downloading cataloged videos (e.g. via yt-dlp) is the next step.
+Collecting and selecting are implemented; actually downloading the videos in the download queue
+(status `scheduled`, e.g. via yt-dlp) is the next step.

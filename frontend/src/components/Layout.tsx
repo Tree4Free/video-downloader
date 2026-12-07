@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { NavLink, useLocation } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
 import { useApp } from '../state'
 import { compactNumber } from '../format'
-import { CloseIcon, CodeIcon, GridIcon, MenuIcon, SourceIcon, Spinner } from './Icons'
+import { CloseIcon, CodeIcon, DownloadIcon, EyeOffIcon, GridIcon, MenuIcon, SourceIcon, Spinner } from './Icons'
 
 function navClass({ isActive }: { isActive: boolean }) {
   return `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${
@@ -12,16 +12,27 @@ function navClass({ isActive }: { isActive: boolean }) {
   }`
 }
 
+/** Link to a view of the global video list (the view lives in the query string). */
+function ViewLink({ view, icon, label, count }: { view: string; icon: ReactNode; label: string; count: number }) {
+  const location = useLocation()
+  const current = location.pathname === '/' ? (new URLSearchParams(location.search).get('view') ?? 'review') : null
+  return (
+    <Link to={view === 'review' ? '/' : `/?view=${view}`} className={navClass({ isActive: current === view })}>
+      {icon}
+      <span className="flex-1">{label}</span>
+      {count > 0 && <span className="text-xs text-zinc-500">{compactNumber(count)}</span>}
+    </Link>
+  )
+}
+
 function Sidebar() {
   const { sources, sourcesLoaded } = useApp()
-  const total = sources.reduce((n, s) => n + s.stats.total - s.stats.ignored, 0)
+  const sum = (f: (s: (typeof sources)[number]) => number) => sources.reduce((n, s) => n + f(s), 0)
   return (
     <nav className="flex h-full flex-col gap-1 overflow-y-auto p-3">
-      <NavLink to="/" end className={navClass}>
-        <GridIcon />
-        <span className="flex-1">All videos</span>
-        <span className="text-xs text-zinc-500">{compactNumber(total)}</span>
-      </NavLink>
+      <ViewLink view="review" icon={<GridIcon />} label="To review" count={sum((s) => s.stats.new)} />
+      <ViewLink view="scheduled" icon={<DownloadIcon />} label="Download queue" count={sum((s) => s.stats.scheduled)} />
+      <ViewLink view="dismissed" icon={<EyeOffIcon />} label="Hidden" count={sum((s) => s.stats.dismissed)} />
       <NavLink to="/sources" end className={navClass}>
         <CodeIcon />
         <span className="flex-1">Manage sources</span>
@@ -39,9 +50,14 @@ function Sidebar() {
             <Spinner className="text-indigo-500" />
           ) : !s.loaded ? (
             <span className="badge bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300">error</span>
-          ) : (
-            <span className="text-xs text-zinc-500">{compactNumber(s.stats.total - s.stats.ignored)}</span>
-          )}
+          ) : s.stats.new > 0 ? (
+            <span
+              className="badge bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"
+              title={`${s.stats.new} to review`}
+            >
+              {compactNumber(s.stats.new)}
+            </span>
+          ) : null}
         </NavLink>
       ))}
     </nav>

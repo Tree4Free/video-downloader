@@ -90,6 +90,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/sources/{id}/videos", axum::routing::delete(delete_videos))
         .route("/api/sources/{id}/assets/{*path}", get(get_asset))
         .route("/api/videos", get(list_videos))
+        .route("/api/videos/status", post(set_video_status))
         .route("/api/videos/{id}", get(get_video).patch(patch_video))
         .route("/api/videos/{id}/thumbnail", get(get_thumbnail))
         .route("/api/runs", get(list_runs))
@@ -523,6 +524,31 @@ async fn get_thumbnail(State(st): S, Path(id): Path<i64>) -> ApiResult<Response>
         Body::from(thumb.data),
     )
         .into_response())
+}
+
+/// Bulk review update: `{ "scheduled": [ids], "dismissed": [ids], "new": [ids] }`.
+/// Applied in one transaction, e.g. "schedule these, hide those".
+async fn set_video_status(
+    State(st): S,
+    Json(body): Json<std::collections::HashMap<String, Vec<i64>>>,
+) -> ApiResult<Json<Value>> {
+    let mut changes: Vec<(&str, &[i64])> = Vec::new();
+    let mut count = 0;
+    for (status, ids) in &body {
+        let Some(status) = db::VIDEO_STATUSES.iter().find(|s| **s == status.as_str()) else {
+            return Err(ApiError::bad_request(format!(
+                "unknown status `{status}` (expected one of {})",
+                db::VIDEO_STATUSES.join(", ")
+            )));
+        };
+        count += ids.len();
+        changes.push((status, ids));
+    }
+    if count > 10_000 {
+        return Err(ApiError::bad_request("too many videos in one request (max 10000)"));
+    }
+    let updated = db::set_video_status(&st.db, &changes).await?;
+    Ok(Json(json!({ "updated": updated })))
 }
 
 #[derive(Deserialize)]

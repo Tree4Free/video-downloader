@@ -194,12 +194,12 @@ async fn run(env: &Env, id: &str, mode: RunMode, from_start: bool) -> db::RunRow
     db::get_run(&env.db, run_id).await.unwrap().unwrap()
 }
 
-async fn videos(env: &Env, source: &str, ignored: &str) -> db::VideoPage {
+async fn videos(env: &Env, source: &str, view: &str) -> db::VideoPage {
     db::list_videos(
         &env.db,
         &db::VideoQuery {
             source: Some(source.into()),
-            ignored: Some(ignored.into()),
+            view: Some(view.into()),
             limit: Some(500),
             ..Default::default()
         },
@@ -288,6 +288,27 @@ async fn html_listing_crawl() {
     let (checked, newly_ignored, newly_visible) = env.crawler.reapply_filter("html-listing").await.unwrap();
     assert_eq!((checked, newly_ignored, newly_visible), (11, 0, 3));
     assert_eq!(videos(&env, "html-listing", "visible").await.total, 12);
+
+    // review workflow: schedule some, dismiss the rest; statuses survive re-crawls
+    let review = videos(&env, "html-listing", "review").await;
+    assert_eq!(review.total, 12);
+    let ids: Vec<i64> = review.items.iter().map(|v| v.id).collect();
+    let (picked, rest) = ids.split_at(2);
+    let n = db::set_video_status(&env.db, &[("scheduled", picked), ("dismissed", rest)])
+        .await
+        .unwrap();
+    assert_eq!(n, 12);
+    assert_eq!(videos(&env, "html-listing", "review").await.total, 0);
+    assert_eq!(videos(&env, "html-listing", "scheduled").await.total, 2);
+    assert_eq!(videos(&env, "html-listing", "dismissed").await.total, 10);
+    let stats = db::source_stats_one(&env.db, "html-listing").await.unwrap();
+    assert_eq!((stats.new, stats.scheduled, stats.dismissed), (0, 2, 10));
+    let r = run(&env, "html-listing", RunMode::Update, false).await;
+    assert_eq!(r.videos_new, 0, "dismissed/scheduled videos still count as known");
+    assert_eq!(videos(&env, "html-listing", "dismissed").await.total, 10);
+    // restoring hidden videos
+    db::set_video_status(&env.db, &[("new", &rest[..3])]).await.unwrap();
+    assert_eq!(videos(&env, "html-listing", "review").await.total, 3);
 
     // backfill continues from the stored cursor
     db::set_source_state(
