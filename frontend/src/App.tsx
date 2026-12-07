@@ -8,7 +8,7 @@ import { AppProvider } from './state'
 function AllVideos() {
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-xl font-semibold">All videos</h1>
+      <h1 className="text-xl font-semibold">Videos</h1>
       <VideoGrid />
     </div>
   )

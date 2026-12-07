@@ -205,6 +205,10 @@ pub struct SourceStats {
     pub source_id: String,
     pub total: i64,
     pub ignored: i64,
+    /// not ignored and not reviewed yet
+    pub new: i64,
+    pub scheduled: i64,
+    pub dismissed: i64,
     pub newest_published_at: Option<String>,
     pub oldest_published_at: Option<String>,
     pub last_cataloged_at: Option<String>,
@@ -213,6 +217,9 @@ pub struct SourceStats {
 pub async fn source_stats(db: &Db) -> sqlx::Result<Vec<SourceStats>> {
     sqlx::query_as(
         "SELECT source_id, COUNT(*) AS total, COALESCE(SUM(ignored), 0) AS ignored,
+                COALESCE(SUM(ignored = 0 AND status = 'new'), 0) AS new,
+                COALESCE(SUM(status = 'scheduled'), 0) AS scheduled,
+                COALESCE(SUM(status = 'dismissed'), 0) AS dismissed,
                 MAX(published_at) AS newest_published_at, MIN(published_at) AS oldest_published_at,
                 MAX(first_seen_at) AS last_cataloged_at
          FROM videos GROUP BY source_id",
@@ -224,6 +231,9 @@ pub async fn source_stats(db: &Db) -> sqlx::Result<Vec<SourceStats>> {
 pub async fn source_stats_one(db: &Db, id: &str) -> sqlx::Result<SourceStats> {
     let s: Option<SourceStats> = sqlx::query_as(
         "SELECT source_id, COUNT(*) AS total, COALESCE(SUM(ignored), 0) AS ignored,
+                COALESCE(SUM(ignored = 0 AND status = 'new'), 0) AS new,
+                COALESCE(SUM(status = 'scheduled'), 0) AS scheduled,
+                COALESCE(SUM(status = 'dismissed'), 0) AS dismissed,
                 MAX(published_at) AS newest_published_at, MIN(published_at) AS oldest_published_at,
                 MAX(first_seen_at) AS last_cataloged_at
          FROM videos WHERE source_id = ? GROUP BY source_id",
@@ -262,6 +272,8 @@ pub struct VideoRow {
     pub first_seen_at: String,
     pub last_seen_at: String,
     pub first_run_id: Option<i64>,
+    pub status: String,
+    pub status_changed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -283,6 +295,8 @@ pub struct Video {
     pub ignore_reason: Option<String>,
     pub first_seen_at: String,
     pub last_seen_at: String,
+    pub status: String,
+    pub status_changed_at: Option<String>,
 }
 
 impl From<VideoRow> for Video {
@@ -305,6 +319,8 @@ impl From<VideoRow> for Video {
             ignore_reason: r.ignore_reason,
             first_seen_at: r.first_seen_at,
             last_seen_at: r.last_seen_at,
+            status: r.status,
+            status_changed_at: r.status_changed_at,
         }
     }
 }
@@ -450,9 +466,9 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
 pub struct VideoQuery {
     pub source: Option<String>,
     pub q: Option<String>,
-    /// visible (default) | ignored | all
-    pub ignored: Option<String>,
-    /// published (default) | cataloged | title
+    /// review (default: new & not ignored) | scheduled | dismissed | ignored | visible (not ignored) | all
+    pub view: Option<String>,
+    /// published (default) | oldest | cataloged | changed | title
     pub sort: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
@@ -473,10 +489,13 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
         where_.push("source_id = ?");
         binds.push(s.to_string());
     }
-    match q.ignored.as_deref() {
+    match q.view.as_deref() {
         Some("all") => {}
+        Some("visible") => where_.push("ignored = 0"),
         Some("ignored") => where_.push("ignored = 1"),
-        _ => where_.push("ignored = 0"),
+        Some("scheduled") => where_.push("status = 'scheduled'"),
+        Some("dismissed") => where_.push("status = 'dismissed'"),
+        _ => where_.push("ignored = 0 AND status = 'new'"),
     }
     if let Some(text) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         where_.push("(title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')");
@@ -495,6 +514,7 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
     };
     let order = match q.sort.as_deref() {
         Some("cataloged") => "first_seen_at DESC, id DESC",
+        Some("changed") => "COALESCE(status_changed_at, first_seen_at) DESC, id DESC",
         Some("title") => "title COLLATE NOCASE ASC, id ASC",
         Some("oldest") => "COALESCE(published_at, first_seen_at) ASC, id ASC",
         _ => "COALESCE(published_at, first_seen_at) DESC, id DESC",
@@ -546,6 +566,34 @@ pub async fn set_video_ignored(
         .execute(db)
         .await?;
     Ok(())
+}
+
+pub const VIDEO_STATUSES: &[&str] = &["new", "scheduled", "dismissed"];
+
+/// Set the review status of many videos at once (one transaction).
+/// `changes` maps a status to the ids that get it. Returns the number of updated rows.
+pub async fn set_video_status(db: &Db, changes: &[(&str, &[i64])]) -> sqlx::Result<u64> {
+    let now = now_str();
+    let mut n = 0;
+    let mut tx = db.begin().await?;
+    for (status, ids) in changes {
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "UPDATE videos SET status = ?, status_changed_at = ? WHERE status != ? AND id IN ({placeholders})"
+            );
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(*status)
+                .bind(&now)
+                .bind(*status);
+            for id in chunk {
+                q = q.bind(id);
+            }
+            n += q.execute(&mut *tx).await?.rows_affected();
+        }
+    }
+    tx.commit().await?;
+    Ok(n)
 }
 
 /// Videos whose ignore state is controlled by the script (i.e. not manually set).

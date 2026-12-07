@@ -11,6 +11,10 @@ export interface SourceStats {
   source_id: string
   total: number
   ignored: number
+  /** not ignored and not reviewed yet */
+  new: number
+  scheduled: number
+  dismissed: number
   newest_published_at: string | null
   oldest_published_at: string | null
   last_cataloged_at: string | null
@@ -73,7 +77,13 @@ export interface Video {
   ignore_reason: string | null
   first_seen_at: string
   last_seen_at: string
+  status: VideoStatus
+  status_changed_at: string | null
 }
+
+export type VideoStatus = 'new' | 'scheduled' | 'dismissed'
+export type VideoView = 'review' | 'scheduled' | 'dismissed' | 'ignored' | 'all'
+export type StatusChanges = Partial<Record<VideoStatus, number[]>>
 
 export interface VideoPage {
   items: Video[]
@@ -161,8 +171,8 @@ const enc = encodeURIComponent
 export interface VideoFilter {
   source?: string
   q?: string
-  ignored?: 'visible' | 'ignored' | 'all'
-  sort?: 'published' | 'oldest' | 'cataloged' | 'title'
+  view?: VideoView
+  sort?: 'published' | 'oldest' | 'cataloged' | 'changed' | 'title'
   limit?: number
   offset?: number
 }
@@ -204,6 +214,7 @@ export const api = {
     })
     return request<VideoPage>('GET', `/api/videos?${p}`)
   },
+  setStatus: (changes: StatusChanges) => request<{ updated: number }>('POST', '/api/videos/status', changes),
   setIgnored: (id: number, ignored: boolean, reason?: string) =>
     request<Video>('PATCH', `/api/videos/${id}`, { ignored, reason }),
   runs: (source?: string, limit = 25) =>

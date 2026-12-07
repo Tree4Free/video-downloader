@@ -1,17 +1,23 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, type Source } from './api'
 
+interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
 interface Toast {
   id: number
   kind: 'info' | 'success' | 'error'
   text: string
+  action?: ToastAction
 }
 
 interface AppState {
   sources: Source[]
   sourcesLoaded: boolean
   refreshSources: () => Promise<void>
-  toast: (text: string, kind?: Toast['kind']) => void
+  toast: (text: string, kind?: Toast['kind'], action?: ToastAction) => void
   /** bumped whenever cataloged videos may have changed */
   catalogVersion: number
   bumpCatalog: () => void
@@ -27,10 +33,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const prevActive = useRef<Set<string>>(new Set())
   const nextId = useRef(1)
 
-  const toast = useCallback((text: string, kind: Toast['kind'] = 'info') => {
+  const toast = useCallback((text: string, kind: Toast['kind'] = 'info', action?: ToastAction) => {
     const id = nextId.current++
-    setToasts((t) => [...t, { id, kind, text }])
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 8000 : 4000)
+    setToasts((t) => [...t, { id, kind, text, action }])
+    const ms = kind === 'error' ? 8000 : action ? 10000 : 4000
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms)
   }, [])
 
   const bumpCatalog = useCallback(() => setCatalogVersion((v) => v + 1), [])
@@ -70,11 +77,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex flex-col items-center gap-2 p-4 sm:items-end">
+      <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex flex-col items-center gap-2 p-4 sm:top-auto sm:bottom-20 sm:items-end lg:top-auto">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto max-w-md rounded-lg px-4 py-2 text-sm shadow-lg ${
+            className={`pointer-events-auto flex max-w-md items-center gap-3 rounded-lg px-4 py-2 text-sm shadow-lg ${
               t.kind === 'error'
                 ? 'bg-red-600 text-white'
                 : t.kind === 'success'
@@ -82,7 +89,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   : 'bg-zinc-800 text-white dark:bg-zinc-700'
             }`}
           >
-            {t.text}
+            <span>{t.text}</span>
+            {t.action && (
+              <button
+                className="shrink-0 rounded px-2 py-0.5 font-semibold underline-offset-2 hover:underline"
+                onClick={() => {
+                  t.action!.onClick()
+                  setToasts((all) => all.filter((x) => x.id !== t.id))
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>
