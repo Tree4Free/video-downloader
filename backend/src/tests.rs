@@ -222,6 +222,7 @@ async fn html_listing_crawl() {
             "link_selector": "a[href]",
             "title_selector": "h3",
             "duration_selector": ".duration",
+            "date_format": "%Y-%m-%dT%H:%M:%SZ",
             "id_regex": "/watch/(\\w+)",
             "exclude_keywords": ["skip"],
             "min_duration_seconds": 60
@@ -458,4 +459,57 @@ async fn script_errors_are_reported() {
     handle.await.unwrap();
     let runs = db::list_runs(&env.db, Some("slow"), 5).await.unwrap();
     assert_eq!(runs[0].status, "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn newest_sorts_by_upload_date() {
+    let env = setup().await;
+    // the source lists newest first; two uploads share a (date-only) day, one has no date
+    let reg = env.registry.clone();
+    tokio::task::spawn_blocking(move || {
+        reg.write_script(
+            "dated",
+            r#"pub fn fetch(ctx) {
+                Ok(#{ videos: [
+                    #{ id: "b-newer-same-day", url: "https://x/b", published_at: "2024-03-02" },
+                    #{ id: "a-older-same-day", url: "https://x/a", published_at: "2024-03-02" },
+                    #{ id: "undated", url: "https://x/u" },
+                    #{ id: "c-old", url: "https://x/c", published_at: "2023-01-01T00:00:00Z" },
+                    #{ id: "d-newest", url: "https://x/d", published_at: "2025-01-01T00:00:00Z" },
+                ], next_cursor: None })
+            }"#,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    run(&env, "dated", RunMode::Manual, true).await;
+    let order = |sort: &'static str| {
+        let db = env.db.clone();
+        async move {
+            db::list_videos(
+                &db,
+                &db::VideoQuery {
+                    source: Some("dated".into()),
+                    view: Some("all".into()),
+                    sort: Some(sort.into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|v| v.external_id)
+            .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        order("published").await,
+        ["d-newest", "b-newer-same-day", "a-older-same-day", "c-old", "undated"]
+    );
+    assert_eq!(
+        order("oldest").await,
+        ["c-old", "a-older-same-day", "b-newer-same-day", "d-newest", "undated"]
+    );
 }

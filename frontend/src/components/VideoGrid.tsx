@@ -156,7 +156,7 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
             className="shrink-0"
             title={`published ${dateTime(video.published_at)}\ncataloged ${dateTime(video.first_seen_at)}`}
           >
-            {relativeTime(video.published_at || video.first_seen_at)}
+            {video.published_at ? relativeTime(video.published_at) : `added ${relativeTime(video.first_seen_at)}`}
           </span>
           {!selecting && (
             <span className="ml-auto flex shrink-0 gap-0.5 sm:opacity-0 sm:group-hover:opacity-100">
@@ -408,8 +408,8 @@ export function VideoGrid({ source }: { source?: string }) {
         </label>
         <div className="flex gap-2">
           <select className="field sm:w-auto" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
-            <option value="published">Newest</option>
-            <option value="oldest">Oldest</option>
+            <option value="published">Newest uploads</option>
+            <option value="oldest">Oldest uploads</option>
             <option value="cataloged">Recently cataloged</option>
             <option value="changed">Recently changed</option>
             <option value="title">Title</option>

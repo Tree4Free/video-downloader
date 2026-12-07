@@ -516,8 +516,11 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
         Some("cataloged") => "first_seen_at DESC, id DESC",
         Some("changed") => "COALESCE(status_changed_at, first_seen_at) DESC, id DESC",
         Some("title") => "title COLLATE NOCASE ASC, id ASC",
-        Some("oldest") => "COALESCE(published_at, first_seen_at) ASC, id ASC",
-        _ => "COALESCE(published_at, first_seen_at) DESC, id DESC",
+        // Upload date; videos without one go last (not mixed in at their catalog time).
+        // Ties (e.g. date-only sources) keep the source's own order: sources list newest
+        // first, so within a run a lower id is newer, and later runs found newer uploads.
+        Some("oldest") => "published_at IS NULL, published_at ASC, first_run_id ASC, id DESC",
+        _ => "published_at IS NULL, published_at DESC, first_run_id DESC, id ASC",
     };
     let limit = q.limit.unwrap_or(48).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
