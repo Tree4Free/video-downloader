@@ -83,7 +83,21 @@ pub fn parse_any(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(n) = s.parse::<i64>() {
         return from_unix(n);
     }
-    parse_relative(s)
+    parse_relative(s).or_else(|| parse_human(s))
+}
+
+/// Natural language dates via the `human-date-parser` crate, e.g. "last friday at 19:45",
+/// "in 3 days", "15 days ago", "yesterday", "2022-11-07 13:25:30". Interpreted as UTC.
+/// A bare date becomes midnight, a bare time means today.
+pub fn parse_human(s: &str) -> Option<DateTime<Utc>> {
+    use human_date_parser::ParseResult;
+    let now = now().naive_utc();
+    let naive = match human_date_parser::from_human_time(s.trim(), now).ok()? {
+        ParseResult::DateTime(dt) => dt,
+        ParseResult::Date(d) => d.and_hms_opt(0, 0, 0)?,
+        ParseResult::Time(t) => now.date().and_time(t),
+    };
+    Some(Utc.from_utc_datetime(&naive))
 }
 
 /// Parse a chrono format string; naive values are interpreted as UTC.
@@ -200,5 +214,11 @@ mod tests {
         assert!((now() - rel).num_days() == 3);
         assert!(parse_any("an hour ago").is_some());
         assert!(parse_any("whenever").is_none());
+        let fri = parse_any("last friday at 19:45").unwrap();
+        assert_eq!(fri.format("%a %H:%M").to_string(), "Fri 19:45");
+        assert!(fri < now() && (now() - fri).num_days() <= 7);
+        let in3 = (parse_human("in 3 days").unwrap() - now()).num_hours();
+        assert!((71..=72).contains(&in3), "{in3}");
+        assert!(parse_human("not a date at all").is_none());
     }
 }

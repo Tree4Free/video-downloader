@@ -296,7 +296,7 @@ pub fn fetch(ctx) {
     let hrefs = [];
     for i in items { hrefs.push(i.attrs.href); }
     let r = regex::captures("(\\d+):(\\d+)", "at 12:34")?;
-    Ok(#{ c, is_none: missing.is_none(), page, hrefs, first_text: items[1].text, cap: r, dur: time::parse_duration("1:00"), joined: url::join("https://x.org/a/b", "../c")? })
+    Ok(#{ c, is_none: missing.is_none(), page, hrefs, first_text: items[1].text, cap: r, dur: time::parse_duration("1:00"), human: time::parse_human("yesterday at 10:15"), joined: url::join("https://x.org/a/b", "../c")? })
 }
 "#,
             )
@@ -315,6 +315,11 @@ pub fn fetch(ctx) {
         assert_eq!(out["first_text"], "B x");
         assert_eq!(out["cap"], serde_json::json!(["12:34", "12", "34"]));
         assert_eq!(out["dur"], 60);
+        assert!(
+            out["human"].as_str().unwrap().ends_with("T10:15:00Z"),
+            "{}",
+            out["human"]
+        );
         assert_eq!(out["joined"], "https://x.org/c");
         let out = vm
             .call("fetch", vec![serde_json::json!({ "cursor": 5, "config": {} })])
