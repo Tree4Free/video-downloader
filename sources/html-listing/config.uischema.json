@@ -1,36 +1,112 @@
 {
   "type": "VerticalLayout",
   "elements": [
-    { "type": "Group", "label": "Pages", "elements": [
-      { "type": "Control", "scope": "#/properties/start_url" },
-      { "type": "HorizontalLayout", "elements": [
-        { "type": "Control", "scope": "#/properties/page_url_template" },
-        { "type": "Control", "scope": "#/properties/first_page" }
-      ]},
-      { "type": "Control", "scope": "#/properties/next_selector" }
-    ]},
-    { "type": "Group", "label": "Selectors", "elements": [
-      { "type": "HorizontalLayout", "elements": [
-        { "type": "Control", "scope": "#/properties/item_selector" },
-        { "type": "Control", "scope": "#/properties/link_selector" }
-      ]},
-      { "type": "HorizontalLayout", "elements": [
-        { "type": "Control", "scope": "#/properties/title_selector" },
-        { "type": "Control", "scope": "#/properties/duration_selector" }
-      ]},
-      { "type": "HorizontalLayout", "elements": [
-        { "type": "Control", "scope": "#/properties/thumbnail_selector" },
-        { "type": "Control", "scope": "#/properties/thumbnail_attr" }
-      ]},
-      { "type": "HorizontalLayout", "elements": [
-        { "type": "Control", "scope": "#/properties/date_selector" },
-        { "type": "Control", "scope": "#/properties/date_attr" }
-      ]},
-      { "type": "Control", "scope": "#/properties/id_regex" }
-    ]},
-    { "type": "Group", "label": "Ignore rules", "elements": [
-      { "type": "Control", "scope": "#/properties/exclude_keywords" },
-      { "type": "Control", "scope": "#/properties/min_duration_seconds" }
-    ]}
+    {
+      "type": "Group",
+      "label": "Pages",
+      "elements": [
+        {
+          "type": "Control",
+          "scope": "#/properties/start_url"
+        },
+        {
+          "type": "HorizontalLayout",
+          "elements": [
+            {
+              "type": "Control",
+              "scope": "#/properties/page_url_template"
+            },
+            {
+              "type": "Control",
+              "scope": "#/properties/first_page"
+            }
+          ]
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/next_selector"
+        }
+      ]
+    },
+    {
+      "type": "Group",
+      "label": "Selectors",
+      "elements": [
+        {
+          "type": "HorizontalLayout",
+          "elements": [
+            {
+              "type": "Control",
+              "scope": "#/properties/item_selector"
+            },
+            {
+              "type": "Control",
+              "scope": "#/properties/link_selector"
+            }
+          ]
+        },
+        {
+          "type": "HorizontalLayout",
+          "elements": [
+            {
+              "type": "Control",
+              "scope": "#/properties/title_selector"
+            },
+            {
+              "type": "Control",
+              "scope": "#/properties/duration_selector"
+            }
+          ]
+        },
+        {
+          "type": "HorizontalLayout",
+          "elements": [
+            {
+              "type": "Control",
+              "scope": "#/properties/thumbnail_selector"
+            },
+            {
+              "type": "Control",
+              "scope": "#/properties/thumbnail_attr"
+            }
+          ]
+        },
+        {
+          "type": "HorizontalLayout",
+          "elements": [
+            {
+              "type": "Control",
+              "scope": "#/properties/date_selector"
+            },
+            {
+              "type": "Control",
+              "scope": "#/properties/date_attr"
+            }
+          ]
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/date_format"
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/id_regex"
+        }
+      ]
+    },
+    {
+      "type": "Group",
+      "label": "Ignore rules",
+      "elements": [
+        {
+          "type": "Control",
+          "scope": "#/properties/exclude_keywords"
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/min_duration_seconds"
+        }
+      ]
+    }
   ]
 }

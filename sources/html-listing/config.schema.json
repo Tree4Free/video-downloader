@@ -1,21 +1,101 @@
 {
   "type": "object",
-  "required": ["start_url", "item_selector", "link_selector"],
+  "required": [
+    "start_url",
+    "item_selector",
+    "link_selector"
+  ],
   "properties": {
-    "start_url": { "type": "string", "title": "Listing URL", "description": "URL of the first listing page", "default": "https://example.com/videos" },
-    "page_url_template": { "type": "string", "title": "Page URL template", "description": "URL of page N with a {page} placeholder. Leave empty to follow the 'next' link instead.", "default": "" },
-    "first_page": { "type": "integer", "title": "First page number", "default": 1 },
-    "next_selector": { "type": "string", "title": "Next link selector", "default": "a[rel=next], a.next" },
-    "item_selector": { "type": "string", "title": "Video item selector", "default": "article" },
-    "link_selector": { "type": "string", "title": "Link selector (inside item)", "default": "a[href]" },
-    "title_selector": { "type": "string", "title": "Title selector", "description": "Empty: use the link's title attribute or text", "default": "" },
-    "thumbnail_selector": { "type": "string", "title": "Thumbnail selector", "default": "img" },
-    "thumbnail_attr": { "type": "string", "title": "Thumbnail attributes", "description": "Comma separated, first non-empty wins", "default": "data-src,src" },
-    "date_selector": { "type": "string", "title": "Date selector", "default": "time" },
-    "date_attr": { "type": "string", "title": "Date attribute", "description": "Falls back to the element text", "default": "datetime" },
-    "duration_selector": { "type": "string", "title": "Duration selector", "default": "" },
-    "id_regex": { "type": "string", "title": "ID regex", "description": "Regex with one capture group extracting a stable id from the video URL (empty: use the URL)", "default": "" },
-    "exclude_keywords": { "type": "array", "title": "Ignore videos whose title contains", "items": { "type": "string" }, "default": [] },
-    "min_duration_seconds": { "type": "integer", "title": "Ignore videos shorter than (seconds)", "minimum": 0, "default": 0 }
+    "start_url": {
+      "type": "string",
+      "title": "Listing URL",
+      "description": "URL of the first listing page",
+      "default": "https://example.com/videos"
+    },
+    "page_url_template": {
+      "type": "string",
+      "title": "Page URL template",
+      "description": "URL of page N with a {page} placeholder. Leave empty to follow the 'next' link instead.",
+      "default": ""
+    },
+    "first_page": {
+      "type": "integer",
+      "title": "First page number",
+      "default": 1
+    },
+    "next_selector": {
+      "type": "string",
+      "title": "Next link selector",
+      "default": "a[rel=next], a.next"
+    },
+    "item_selector": {
+      "type": "string",
+      "title": "Video item selector",
+      "default": "article"
+    },
+    "link_selector": {
+      "type": "string",
+      "title": "Link selector (inside item)",
+      "default": "a[href]"
+    },
+    "title_selector": {
+      "type": "string",
+      "title": "Title selector",
+      "description": "Empty: use the link's title attribute or text",
+      "default": ""
+    },
+    "thumbnail_selector": {
+      "type": "string",
+      "title": "Thumbnail selector",
+      "default": "img"
+    },
+    "thumbnail_attr": {
+      "type": "string",
+      "title": "Thumbnail attributes",
+      "description": "Comma separated, first non-empty wins",
+      "default": "data-src,src"
+    },
+    "date_selector": {
+      "type": "string",
+      "title": "Date selector",
+      "default": "time"
+    },
+    "date_attr": {
+      "type": "string",
+      "title": "Date attribute",
+      "description": "Falls back to the element text",
+      "default": "datetime"
+    },
+    "date_format": {
+      "type": "string",
+      "title": "Date format",
+      "description": "Optional chrono format, e.g. %m/%d/%Y or %d.%m.%Y %H:%M (empty: detect automatically)",
+      "default": ""
+    },
+    "duration_selector": {
+      "type": "string",
+      "title": "Duration selector",
+      "default": ""
+    },
+    "id_regex": {
+      "type": "string",
+      "title": "ID regex",
+      "description": "Regex with one capture group extracting a stable id from the video URL (empty: use the URL)",
+      "default": ""
+    },
+    "exclude_keywords": {
+      "type": "array",
+      "title": "Ignore videos whose title contains",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "min_duration_seconds": {
+      "type": "integer",
+      "title": "Ignore videos shorter than (seconds)",
+      "minimum": 0,
+      "default": 0
+    }
   }
 }

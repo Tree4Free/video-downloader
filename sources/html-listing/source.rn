@@ -90,7 +90,14 @@ pub fn fetch(ctx) {
             match html::query_first(item.html, config.date_selector)? {
                 Some(el) => {
                     let raw = match el.attrs.get(config.date_attr) { Some(v) => v, None => el.text };
-                    published_at = time::parse(raw);
+                    // an explicit format avoids ambiguities like 05/06/2024 (day or month first?)
+                    published_at = match config.get("date_format") {
+                        Some(f) if f != "" => time::parse_format(raw, f),
+                        _ => time::parse(raw),
+                    };
+                    if published_at.is_none() {
+                        log::warn(`could not parse date "${raw}" of ${href}`);
+                    }
                 }
                 None => {}
             }
