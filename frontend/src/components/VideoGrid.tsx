@@ -128,7 +128,12 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
       {selecting ? (
         <div className="relative block aspect-video bg-zinc-200 dark:bg-zinc-800">{thumb}</div>
       ) : (
-        <a href={video.url} target="_blank" rel="noreferrer" className="relative block aspect-video bg-zinc-200 dark:bg-zinc-800">
+        <a
+          href={video.url}
+          target="_blank"
+          rel="noreferrer"
+          className="relative block aspect-video bg-zinc-200 dark:bg-zinc-800"
+        >
           {thumb}
         </a>
       )}
@@ -158,36 +163,50 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
           >
             {video.published_at ? relativeTime(video.published_at) : `added ${relativeTime(video.first_seen_at)}`}
           </span>
-          {!selecting && (
-            <span className="ml-auto flex shrink-0 gap-0.5 sm:opacity-0 sm:group-hover:opacity-100">
-              {video.ignored ? (
-                <button className={quickBtn} title="Show anyway (override the ignore rule)" onClick={() => onUnignore(video)}>
-                  <EyeIcon width={15} height={15} />
-                </button>
-              ) : (
-                <>
-                  {video.status === 'scheduled' ? (
-                    <button className={quickBtn} title="Remove from download queue" onClick={() => onStatus(video, 'new')}>
-                      <UndoIcon width={15} height={15} />
-                    </button>
-                  ) : (
-                    <button className={quickBtn} title="Schedule for download" onClick={() => onStatus(video, 'scheduled')}>
-                      <DownloadIcon width={15} height={15} />
-                    </button>
-                  )}
-                  {video.status === 'dismissed' ? (
-                    <button className={quickBtn} title="Restore (back to review)" onClick={() => onStatus(video, 'new')}>
-                      <EyeIcon width={15} height={15} />
-                    </button>
-                  ) : (
-                    <button className={quickBtn} title="Hide" onClick={() => onStatus(video, 'dismissed')}>
-                      <EyeOffIcon width={15} height={15} />
-                    </button>
-                  )}
-                </>
-              )}
-            </span>
-          )}
+          {/* kept in the layout while selecting (just invisible), so toggling select mode
+              doesn't change card heights and make the page jump */}
+          <span
+            className={`ml-auto flex shrink-0 gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 ${selecting ? 'invisible' : ''}`}
+          >
+            {video.ignored ? (
+              <button
+                className={quickBtn}
+                title="Show anyway (override the ignore rule)"
+                onClick={() => onUnignore(video)}
+              >
+                <EyeIcon width={15} height={15} />
+              </button>
+            ) : (
+              <>
+                {video.status === 'scheduled' ? (
+                  <button
+                    className={quickBtn}
+                    title="Remove from download queue"
+                    onClick={() => onStatus(video, 'new')}
+                  >
+                    <UndoIcon width={15} height={15} />
+                  </button>
+                ) : (
+                  <button
+                    className={quickBtn}
+                    title="Schedule for download"
+                    onClick={() => onStatus(video, 'scheduled')}
+                  >
+                    <DownloadIcon width={15} height={15} />
+                  </button>
+                )}
+                {video.status === 'dismissed' ? (
+                  <button className={quickBtn} title="Restore (back to review)" onClick={() => onStatus(video, 'new')}>
+                    <EyeIcon width={15} height={15} />
+                  </button>
+                ) : (
+                  <button className={quickBtn} title="Hide" onClick={() => onStatus(video, 'dismissed')}>
+                    <EyeOffIcon width={15} height={15} />
+                  </button>
+                )}
+              </>
+            )}
+          </span>
         </div>
         {video.ignored && (
           <div className="text-xs text-amber-700 dark:text-amber-400">
@@ -328,13 +347,19 @@ export function VideoGrid({ source }: { source?: string }) {
   const onStatus = (v: Video, status: VideoStatus) =>
     void changeStatus(
       { [status]: [v.id] },
-      status === 'scheduled' ? 'Scheduled for download' : status === 'dismissed' ? 'Video hidden' : 'Moved back to review',
+      status === 'scheduled'
+        ? 'Scheduled for download'
+        : status === 'dismissed'
+          ? 'Video hidden'
+          : 'Moved back to review',
     )
 
   const onUnignore = async (v: Video) => {
     try {
       const nv = await api.setIgnored(v.id, false)
-      setItems((prev) => (view === 'ignored' ? prev.filter((x) => x.id !== v.id) : prev.map((x) => (x.id === v.id ? nv : x))))
+      setItems((prev) =>
+        view === 'ignored' ? prev.filter((x) => x.id !== v.id) : prev.map((x) => (x.id === v.id ? nv : x)),
+      )
       if (view === 'ignored') setTotal((t) => t - 1)
       void refreshSources()
     } catch (e) {
@@ -367,6 +392,18 @@ export function VideoGrid({ source }: { source?: string }) {
     setSelecting(false)
     setSelected(new Set())
   }
+
+  useEffect(() => {
+    if (!selecting) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelecting(false)
+        setSelected(new Set())
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selecting])
 
   const selectedIds = useMemo(() => items.filter((v) => selected.has(v.id)).map((v) => v.id), [items, selected])
   // "the rest" = loaded (i.e. seen) videos of this view that are not selected; never unseen ones
@@ -414,15 +451,6 @@ export function VideoGrid({ source }: { source?: string }) {
             <option value="changed">Recently changed</option>
             <option value="title">Title</option>
           </select>
-          {selecting ? (
-            <button className="btn shrink-0" onClick={stopSelecting}>
-              <CloseIcon width={15} height={15} /> Done
-            </button>
-          ) : (
-            <button className="btn btn-primary shrink-0" onClick={() => setSelecting(true)} disabled={items.length === 0}>
-              <CheckIcon width={15} height={15} /> Select
-            </button>
-          )}
         </div>
       </div>
 
@@ -432,17 +460,7 @@ export function VideoGrid({ source }: { source?: string }) {
           {loading && <Spinner className="ml-2 inline text-indigo-500" />}
         </span>
         {selecting && (
-          <>
-            <span className="hidden sm:inline">· click to select, shift-click for a range</span>
-            <button className="text-indigo-600 hover:underline dark:text-indigo-400" onClick={() => setSelected(new Set(items.map((v) => v.id)))}>
-              Select all loaded ({items.length})
-            </button>
-            {n > 0 && (
-              <button className="text-indigo-600 hover:underline dark:text-indigo-400" onClick={() => setSelected(new Set())}>
-                Clear
-              </button>
-            )}
-          </>
+          <span className="hidden sm:inline">· click to select, shift-click for a range, Esc to finish</span>
         )}
       </div>
 
@@ -473,71 +491,110 @@ export function VideoGrid({ source }: { source?: string }) {
         </div>
       )}
 
-      {selecting && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 p-3 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] backdrop-blur lg:left-64 dark:border-zinc-800 dark:bg-zinc-900/95">
-          <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-2">
-            <span className="mr-auto text-sm font-medium">{n} selected</span>
-            {view === 'review' && (
-              <>
-                <button
-                  className="btn"
-                  disabled={busy || n === 0}
-                  onClick={() => changeStatus({ dismissed: selectedIds }, `Hid ${n} video${n === 1 ? '' : 's'}`)}
-                >
-                  <EyeOffIcon width={15} height={15} /> Hide
-                </button>
-                <button
-                  className="btn"
-                  disabled={busy || n === 0}
-                  onClick={() => changeStatus({ scheduled: selectedIds }, `Scheduled ${n} for download`)}
-                >
-                  <DownloadIcon width={15} height={15} /> Schedule
-                </button>
-                <button
-                  className="btn btn-primary"
-                  disabled={busy || n === 0}
-                  title="Schedule the selected videos and hide every other video you have seen in this list"
-                  onClick={async () => {
-                    const rest = restIds
-                    await changeStatus(
-                      { scheduled: selectedIds, dismissed: rest },
-                      `Scheduled ${n}, hid ${rest.length}`,
-                    )
-                    stopSelecting()
-                  }}
-                >
-                  {busy ? <Spinner /> : <DownloadIcon width={15} height={15} />} Schedule {n}, hide {restIds.length} others
-                </button>
-              </>
+      {(items.length > 0 || selecting) && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(0,0,0,0.08)] backdrop-blur lg:left-64 dark:border-zinc-800 dark:bg-zinc-900/95">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
+            <div className="mr-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              {selecting ? (
+                <>
+                  <span className="font-medium">{n} selected</span>
+                  <button
+                    className="text-indigo-600 hover:underline dark:text-indigo-400"
+                    onClick={() => setSelected(new Set(items.map((v) => v.id)))}
+                  >
+                    All loaded ({items.length})
+                  </button>
+                  {n > 0 && (
+                    <button
+                      className="text-indigo-600 hover:underline dark:text-indigo-400"
+                      onClick={() => setSelected(new Set())}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </>
+              ) : (
+                <span className="text-zinc-500">
+                  {total.toLocaleString()} video{total === 1 ? '' : 's'} · select videos to schedule or hide them
+                </span>
+              )}
+            </div>
+            {/* the toggle keeps its place: right of row 1 on phones, far right on wider screens */}
+            {selecting ? (
+              <button className="btn order-2 shrink-0 sm:order-3" onClick={stopSelecting}>
+                <CloseIcon width={15} height={15} /> Done
+              </button>
+            ) : (
+              <button className="btn btn-primary order-2 shrink-0 sm:order-3" onClick={() => setSelecting(true)}>
+                <CheckIcon width={15} height={15} /> Select
+              </button>
             )}
-            {view !== 'review' && (
-              <>
-                {view !== 'scheduled' && (
-                  <button
-                    className="btn"
-                    disabled={busy || n === 0}
-                    onClick={() => changeStatus({ scheduled: selectedIds }, `Scheduled ${n} for download`)}
-                  >
-                    <DownloadIcon width={15} height={15} /> Schedule
-                  </button>
+            {selecting && (
+              <div className="order-3 flex w-full flex-wrap justify-end gap-2 sm:order-2 sm:w-auto">
+                {view === 'review' && (
+                  <>
+                    <button
+                      className="btn"
+                      disabled={busy || n === 0}
+                      onClick={() => changeStatus({ dismissed: selectedIds }, `Hid ${n} video${n === 1 ? '' : 's'}`)}
+                    >
+                      <EyeOffIcon width={15} height={15} /> Hide
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={busy || n === 0}
+                      onClick={() => changeStatus({ scheduled: selectedIds }, `Scheduled ${n} for download`)}
+                    >
+                      <DownloadIcon width={15} height={15} /> Schedule
+                    </button>
+                    <button
+                      className="btn btn-primary"
+                      disabled={busy || n === 0}
+                      title="Schedule the selected videos and hide every other video you have seen in this list"
+                      onClick={async () => {
+                        const rest = restIds
+                        await changeStatus(
+                          { scheduled: selectedIds, dismissed: rest },
+                          `Scheduled ${n}, hid ${rest.length}`,
+                        )
+                        stopSelecting()
+                      }}
+                    >
+                      {busy ? <Spinner /> : <DownloadIcon width={15} height={15} />} Schedule {n}, hide {restIds.length}{' '}
+                      others
+                    </button>
+                  </>
                 )}
-                {view !== 'dismissed' && (
-                  <button
-                    className="btn"
-                    disabled={busy || n === 0}
-                    onClick={() => changeStatus({ dismissed: selectedIds }, `Hid ${n} video${n === 1 ? '' : 's'}`)}
-                  >
-                    <EyeOffIcon width={15} height={15} /> Hide
-                  </button>
+                {view !== 'review' && (
+                  <>
+                    {view !== 'scheduled' && (
+                      <button
+                        className="btn"
+                        disabled={busy || n === 0}
+                        onClick={() => changeStatus({ scheduled: selectedIds }, `Scheduled ${n} for download`)}
+                      >
+                        <DownloadIcon width={15} height={15} /> Schedule
+                      </button>
+                    )}
+                    {view !== 'dismissed' && (
+                      <button
+                        className="btn"
+                        disabled={busy || n === 0}
+                        onClick={() => changeStatus({ dismissed: selectedIds }, `Hid ${n} video${n === 1 ? '' : 's'}`)}
+                      >
+                        <EyeOffIcon width={15} height={15} /> Hide
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-primary"
+                      disabled={busy || n === 0}
+                      onClick={() => changeStatus({ new: selectedIds }, `Moved ${n} back to review`)}
+                    >
+                      <UndoIcon width={15} height={15} /> {view === 'dismissed' ? 'Restore' : 'Back to review'}
+                    </button>
+                  </>
                 )}
-                <button
-                  className="btn btn-primary"
-                  disabled={busy || n === 0}
-                  onClick={() => changeStatus({ new: selectedIds }, `Moved ${n} back to review`)}
-                >
-                  <UndoIcon width={15} height={15} /> {view === 'dismissed' ? 'Restore' : 'Back to review'}
-                </button>
-              </>
+              </div>
             )}
           </div>
         </div>
