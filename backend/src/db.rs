@@ -750,3 +750,73 @@ pub async fn prune_runs(db: &Db, keep_per_source: i64) -> sqlx::Result<()> {
     .await?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// app settings
+// ---------------------------------------------------------------------------
+
+/// Global application settings. Stored one row per field in `app_settings`;
+/// missing or unreadable fields fall back to their defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    /// The video list starts a new section after this many videos.
+    pub video_section_size: u32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            video_section_size: 250,
+        }
+    }
+}
+
+impl AppSettings {
+    pub const SECTION_SIZE_MIN: u32 = 10;
+    pub const SECTION_SIZE_MAX: u32 = 5000;
+
+    pub fn validate(&self) -> Result<(), String> {
+        let (min, max) = (Self::SECTION_SIZE_MIN, Self::SECTION_SIZE_MAX);
+        if !(min..=max).contains(&self.video_section_size) {
+            return Err(format!("video_section_size must be between {min} and {max}"));
+        }
+        Ok(())
+    }
+}
+
+pub async fn get_app_settings(db: &Db) -> sqlx::Result<AppSettings> {
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM app_settings")
+        .fetch_all(db)
+        .await?;
+    let defaults = AppSettings::default();
+    let mut merged = serde_json::to_value(&defaults).unwrap_or(Json::Null);
+    if let Json::Object(map) = &mut merged {
+        for (key, value) in rows {
+            if map.contains_key(&key) {
+                map.insert(key, parse_json(&value));
+            }
+        }
+    }
+    Ok(serde_json::from_value(merged).unwrap_or(defaults))
+}
+
+pub async fn set_app_settings(db: &Db, settings: &AppSettings) -> sqlx::Result<()> {
+    let now = now_str();
+    let mut tx = db.begin().await?;
+    if let Ok(Json::Object(map)) = serde_json::to_value(settings) {
+        for (key, value) in map {
+            sqlx::query(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            )
+            .bind(&key)
+            .bind(value.to_string())
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}

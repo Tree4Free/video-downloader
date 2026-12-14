@@ -73,6 +73,7 @@ type ApiResult<T> = Result<T, ApiError>;
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/api/settings", get(get_app_settings).put(put_app_settings))
         .route("/api/settings-schema", get(|| async { Json(CrawlSettings::schema()) }))
         .route("/api/sources", get(list_sources).post(upload_source))
         .route("/api/sources/reload", post(reload_sources))
@@ -549,6 +550,31 @@ async fn set_video_status(
     }
     let updated = db::set_video_status(&st.db, &changes).await?;
     Ok(Json(json!({ "updated": updated })))
+}
+
+async fn get_app_settings(State(st): S) -> ApiResult<Json<db::AppSettings>> {
+    Ok(Json(db::get_app_settings(&st.db).await?))
+}
+
+/// Partial update: fields missing from the body keep their current value.
+async fn put_app_settings(State(st): S, Json(body): Json<Value>) -> ApiResult<Json<db::AppSettings>> {
+    let Value::Object(changes) = body else {
+        return Err(ApiError::bad_request("expected a JSON object"));
+    };
+    let mut merged = serde_json::to_value(db::get_app_settings(&st.db).await?).unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut merged {
+        for (key, value) in changes {
+            if !map.contains_key(&key) {
+                return Err(ApiError::bad_request(format!("unknown setting `{key}`")));
+            }
+            map.insert(key, value);
+        }
+    }
+    let settings: db::AppSettings =
+        serde_json::from_value(merged).map_err(|e| ApiError::bad_request(format!("invalid settings: {e}")))?;
+    settings.validate().map_err(ApiError::bad_request)?;
+    db::set_app_settings(&st.db, &settings).await?;
+    Ok(Json(settings))
 }
 
 #[derive(Deserialize)]

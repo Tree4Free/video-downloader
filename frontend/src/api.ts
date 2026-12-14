@@ -128,6 +128,19 @@ export interface DryRunResult {
   http_requests: number
 }
 
+/** Global application settings (see `/settings`). */
+export interface AppSettings {
+  /** the video list starts a new section after this many videos */
+  video_section_size: number
+}
+
+export const SECTION_SIZE_MIN = 10
+export const SECTION_SIZE_MAX = 5000
+export const DEFAULT_APP_SETTINGS: AppSettings = { video_section_size: 250 }
+
+/** The backend accepts at most this many ids per status request. */
+const STATUS_CHUNK = 10_000
+
 export interface FormSchema {
   schema: Record<string, unknown>
   uischema: Record<string, unknown>
@@ -214,7 +227,19 @@ export const api = {
     })
     return request<VideoPage>('GET', `/api/videos?${p}`)
   },
-  setStatus: (changes: StatusChanges) => request<{ updated: number }>('POST', '/api/videos/status', changes),
+  setStatus: async (changes: StatusChanges) => {
+    // split very large updates into several requests (each one is a transaction of its own)
+    const entries = Object.entries(changes).flatMap(([status, ids]) => (ids ?? []).map((id) => [status, id] as const))
+    let updated = 0
+    for (let i = 0; i === 0 || i < entries.length; i += STATUS_CHUNK) {
+      const chunk: StatusChanges = {}
+      for (const [status, id] of entries.slice(i, i + STATUS_CHUNK)) (chunk[status as VideoStatus] ??= []).push(id)
+      updated += (await request<{ updated: number }>('POST', '/api/videos/status', chunk)).updated
+    }
+    return { updated }
+  },
+  appSettings: () => request<AppSettings>('GET', '/api/settings'),
+  saveAppSettings: (settings: Partial<AppSettings>) => request<AppSettings>('PUT', '/api/settings', settings),
   setIgnored: (id: number, ignored: boolean, reason?: string) =>
     request<Video>('PATCH', `/api/videos/${id}`, { ignored, reason }),
   runs: (source?: string, limit = 25) =>

@@ -513,3 +513,49 @@ async fn newest_sorts_by_upload_date() {
         ["c-old", "a-older-same-day", "b-newer-same-day", "d-newest", "undated"]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn app_settings_round_trip() {
+    let env = setup().await;
+    let settings = db::get_app_settings(&env.db).await.unwrap();
+    assert_eq!(settings, db::AppSettings::default());
+    assert_eq!(settings.video_section_size, 250);
+
+    db::set_app_settings(
+        &env.db,
+        &db::AppSettings {
+            video_section_size: 100,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(db::get_app_settings(&env.db).await.unwrap().video_section_size, 100);
+
+    // unknown keys and unreadable values fall back to the defaults
+    sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES ('obsolete', '1', '')")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(db::get_app_settings(&env.db).await.unwrap().video_section_size, 100);
+    sqlx::query("UPDATE app_settings SET value = '\"oops\"' WHERE key = 'video_section_size'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(db::get_app_settings(&env.db).await.unwrap(), db::AppSettings::default());
+
+    assert!(
+        db::AppSettings {
+            video_section_size: 250
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(db::AppSettings { video_section_size: 5 }.validate().is_err());
+    assert!(
+        db::AppSettings {
+            video_section_size: 100_000
+        }
+        .validate()
+        .is_err()
+    );
+}
