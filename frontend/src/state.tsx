@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, type Source } from './api'
+import { api, DEFAULT_APP_SETTINGS, type AppSettings, type Source } from './api'
 
 interface ToastAction {
   label: string
@@ -21,6 +21,9 @@ interface AppState {
   /** bumped whenever cataloged videos may have changed */
   catalogVersion: number
   bumpCatalog: () => void
+  /** global settings (defaults until loaded) */
+  appSettings: AppSettings
+  setAppSettings: (s: AppSettings) => void
 }
 
 const Ctx = createContext<AppState | null>(null)
@@ -30,6 +33,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [sourcesLoaded, setLoaded] = useState(false)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [catalogVersion, setCatalogVersion] = useState(0)
+  const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS)
   const prevActive = useRef<Set<string>>(new Set())
   const nextId = useRef(1)
 
@@ -62,6 +66,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  useEffect(() => {
+    api.appSettings().then(setAppSettings, (e) => console.error(e))
+  }, [])
+
   const anyActive = sources.some((s) => s.active_run)
   useEffect(() => {
     void refreshSources()
@@ -70,8 +78,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [refreshSources, anyActive])
 
   const value = useMemo(
-    () => ({ sources, sourcesLoaded, refreshSources, toast, catalogVersion, bumpCatalog }),
-    [sources, sourcesLoaded, refreshSources, toast, catalogVersion, bumpCatalog],
+    () => ({ sources, sourcesLoaded, refreshSources, toast, catalogVersion, bumpCatalog, appSettings, setAppSettings }),
+    [sources, sourcesLoaded, refreshSources, toast, catalogVersion, bumpCatalog, appSettings],
   )
 
   return (

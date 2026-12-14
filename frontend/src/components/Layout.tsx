@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { useApp } from '../state'
 import { compactNumber } from '../format'
-import { CloseIcon, CodeIcon, DownloadIcon, EyeOffIcon, GridIcon, MenuIcon, SourceIcon, Spinner } from './Icons'
+import { CloseIcon, CodeIcon, DownloadIcon, EyeOffIcon, GridIcon, MenuIcon, SettingsIcon, SourceIcon, Spinner } from './Icons'
 
 function navClass({ isActive }: { isActive: boolean }) {
   return `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${
@@ -36,6 +36,10 @@ function Sidebar() {
       <NavLink to="/sources" end className={navClass}>
         <CodeIcon />
         <span className="flex-1">Manage sources</span>
+      </NavLink>
+      <NavLink to="/settings" end className={navClass}>
+        <SettingsIcon />
+        <span className="flex-1">Settings</span>
       </NavLink>
       <div className="mt-4 mb-1 px-2.5 text-xs font-semibold tracking-wide text-zinc-500 uppercase">Sources</div>
       {!sourcesLoaded && <div className="px-2.5 text-sm text-zinc-500">Loading…</div>}

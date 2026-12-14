@@ -219,8 +219,70 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
   )
 }
 
+interface SectionFooterProps {
+  index: number
+  /** 1-based positions of the section's first and last video in the list */
+  first: number
+  last: number
+  total: number
+  /** videos of this section that can still be hidden */
+  hideable: number
+  /** videos of this and all previous sections that can still be hidden */
+  hideableUpTo: number
+  /** whether hiding is offered at all in this view */
+  canHide: boolean
+  busy: boolean
+  onHide: (includePrevious: boolean) => void
+}
+
+function SectionFooter({ index, first, last, total, hideable, hideableUpTo, canHide, busy, onHide }: SectionFooterProps) {
+  const plural = (n: number) => `${n.toLocaleString()} video${n === 1 ? '' : 's'}`
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border border-dashed border-zinc-300 bg-zinc-100/70 px-3 py-2.5 sm:flex-row sm:items-center dark:border-zinc-700 dark:bg-zinc-900/60">
+      <div className="mr-auto text-sm text-zinc-600 dark:text-zinc-400">
+        <span className="font-medium text-zinc-800 dark:text-zinc-200">End of section {index + 1}</span> · videos{' '}
+        {first.toLocaleString()}–{last.toLocaleString()} of {total.toLocaleString()}
+      </div>
+      {canHide && (
+        <div className="flex flex-wrap gap-2">
+          {index > 0 && (
+            <button
+              className="btn flex-1 whitespace-nowrap sm:flex-none"
+              disabled={busy || hideableUpTo === 0}
+              title={`Mark every video of sections 1–${index + 1} as not intended for download`}
+              onClick={() => onHide(true)}
+            >
+              <EyeOffIcon width={15} height={15} />
+              {/* shorter labels on phones, so both buttons fit side by side */}
+              <span className="hidden sm:inline">Hide sections</span>
+              <span className="sm:hidden">Sections</span> 1–{index + 1} ({hideableUpTo.toLocaleString()})
+            </button>
+          )}
+          <button
+            className="btn flex-1 whitespace-nowrap sm:flex-none"
+            disabled={busy || hideable === 0}
+            title={`Mark every video of section ${index + 1} as not intended for download`}
+            onClick={() => onHide(false)}
+          >
+            <EyeOffIcon width={15} height={15} />
+            {index > 0 ? (
+              <>
+                <span className="hidden sm:inline">Hide this section</span>
+                <span className="sm:hidden">This section</span> ({hideable.toLocaleString()})
+              </>
+            ) : (
+              `Hide ${plural(hideable)}`
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function VideoGrid({ source }: { source?: string }) {
-  const { catalogVersion, toast, refreshSources } = useApp()
+  const { catalogVersion, toast, refreshSources, appSettings } = useApp()
+  const sectionSize = Math.max(1, appSettings.video_section_size)
   const [params, setParams] = useSearchParams()
   const view = (VIEWS.some((v) => v.id === params.get('view')) ? params.get('view') : 'review') as VideoView
   const setView = (v: VideoView) => {
@@ -412,6 +474,27 @@ export function VideoGrid({ source }: { source?: string }) {
     [items, selected],
   )
   const n = selectedIds.length
+
+  // the list is split into sections of `sectionSize` videos, each ending with a footer
+  const sections = useMemo(() => {
+    const out: Video[][] = []
+    for (let i = 0; i < items.length; i += sectionSize) out.push(items.slice(i, i + sectionSize))
+    return out
+  }, [items, sectionSize])
+  const multiSection = total > sectionSize
+
+  /** Hide (= mark as not intended for download) a section, optionally with all previous ones. */
+  const hideSections = (index: number, includePrevious: boolean) => {
+    const from = includePrevious ? 0 : index
+    const ids = sections
+      .slice(from, index + 1)
+      .flat()
+      .filter((v) => v.status !== 'dismissed')
+      .map((v) => v.id)
+    const what = includePrevious ? `sections 1–${index + 1}` : `section ${index + 1}`
+    void changeStatus({ dismissed: ids }, `Hid ${ids.length} video${ids.length === 1 ? '' : 's'} of ${what}`)
+  }
+
   const viewInfo = VIEWS.find((v) => v.id === view)!
 
   return (
@@ -470,19 +553,52 @@ export function VideoGrid({ source }: { source?: string }) {
           {debouncedQ ? 'No videos match your search.' : viewInfo.empty}
         </div>
       )}
-      <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-        {items.map((v) => (
-          <VideoCard
-            key={v.id}
-            video={v}
-            selecting={selecting}
-            selected={selected.has(v.id)}
-            onToggleSelect={toggleSelect}
-            onStatus={onStatus}
-            onUnignore={onUnignore}
-          />
-        ))}
-      </div>
+      {sections.map((section, i) => {
+        const first = i * sectionSize + 1
+        const last = first + section.length - 1
+        // a section is complete once all of its videos are loaded
+        const complete = section.length === sectionSize || !hasMore
+        const hideable = (list: Video[]) => list.reduce((c, v) => c + (v.status === 'dismissed' ? 0 : 1), 0)
+        return (
+          <section key={i} className="flex flex-col gap-3" aria-label={`Section ${i + 1}`}>
+            {i > 0 && (
+              <div className="flex items-center gap-3 pt-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+                <span>
+                  Section {i + 1} · {first.toLocaleString()}–
+                  {(complete ? last : Math.min(i * sectionSize + sectionSize, total)).toLocaleString()}
+                </span>
+                <span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+              {section.map((v) => (
+                <VideoCard
+                  key={v.id}
+                  video={v}
+                  selecting={selecting}
+                  selected={selected.has(v.id)}
+                  onToggleSelect={toggleSelect}
+                  onStatus={onStatus}
+                  onUnignore={onUnignore}
+                />
+              ))}
+            </div>
+            {complete && (multiSection || i > 0 || section.length === sectionSize) && (
+              <SectionFooter
+                index={i}
+                first={first}
+                last={last}
+                total={total}
+                hideable={hideable(section)}
+                hideableUpTo={hideable(sections.slice(0, i + 1).flat())}
+                canHide={view !== 'dismissed'}
+                busy={busy}
+                onHide={(includePrevious) => hideSections(i, includePrevious)}
+              />
+            )}
+          </section>
+        )
+      })}
       {hasMore && (
         <div ref={sentinel} className="flex justify-center py-4">
           <button className="btn" disabled={loading} onClick={() => void load(items.length)}>
