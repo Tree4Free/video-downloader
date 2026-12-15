@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, type StatusChanges, type Video, type VideoFilter, type VideoStatus, type VideoView } from '../api'
-import { dateTime, formatDuration, relativeTime } from '../format'
+import { dateTime, dayKey, dayLabel, formatDuration, relativeTime } from '../format'
 import { errorMessage, useApp } from '../state'
 import {
   CheckIcon,
@@ -120,6 +120,7 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
 
   return (
     <div
+      data-video-id={video.id}
       className={`group flex flex-col overflow-hidden card transition ${
         selected ? 'ring-2 ring-indigo-500 ring-offset-2 ring-offset-zinc-50 dark:ring-offset-zinc-950' : ''
       } ${dim && !selected ? 'opacity-60' : ''} ${selecting ? 'cursor-pointer select-none' : ''}`}
@@ -219,63 +220,120 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
   )
 }
 
-interface SectionFooterProps {
-  index: number
-  /** 1-based positions of the section's first and last video in the list */
-  first: number
-  last: number
-  total: number
-  /** videos of this section that can still be hidden */
-  hideable: number
-  /** videos of this and all previous sections that can still be hidden */
-  hideableUpTo: number
-  /** whether hiding is offered at all in this view */
-  canHide: boolean
-  busy: boolean
-  onHide: (includePrevious: boolean) => void
+/** A run of consecutive videos of the list, ending with a footer. */
+interface Section {
+  key: string
+  /** index of the section's first video in the loaded list */
+  start: number
+  videos: Video[]
+  /** header shown above the section (not for the first count-based section) */
+  heading: string | null
+  /** footer title, e.g. "End of section 2" */
+  title: string
+  /** footer detail, e.g. "videos 251–500 of 1,234" */
+  detail: string
+  /** whether all of the section's videos are loaded */
+  complete: boolean
 }
 
-function SectionFooter({ index, first, last, total, hideable, hideableUpTo, canHide, busy, onHide }: SectionFooterProps) {
-  const plural = (n: number) => `${n.toLocaleString()} video${n === 1 ? '' : 's'}`
+/** What a footer action would change, for its labels and enabled state. */
+interface FooterCounts {
+  /** videos that "Hide all" would hide */
+  hideable: number
+  /** selected videos */
+  selected: number
+  /** unselected videos to review that "Schedule selected, hide the rest" would hide */
+  rest: number
+}
+
+interface SectionFooterProps {
+  index: number
+  section: Section
+  /** label of this and all previous sections, e.g. "sections 1–3" */
+  scopeLabel: string
+  /** label of all previous sections, e.g. "sections 1–2" */
+  previousLabel: string
+  /** counts for this section only, and for this and all previous sections */
+  own: FooterCounts
+  upTo: FooterCounts
+  /** whether hiding is offered at all in this view (not in Hidden) */
+  canHide: boolean
+  selecting: boolean
+  busy: boolean
+  onStartSelecting: () => void
+  onHide: (includePrevious: boolean) => void
+  onSchedule: (includePrevious: boolean) => void
+}
+
+function SectionFooter({
+  index,
+  section,
+  scopeLabel,
+  previousLabel,
+  own,
+  upTo,
+  canHide,
+  selecting,
+  busy,
+  onStartSelecting,
+  onHide,
+  onSchedule,
+}: SectionFooterProps) {
+  const [includePrevious, setIncludePrevious] = useState(false)
+  const withPrevious = includePrevious && index > 0
+  const c = withPrevious ? upTo : own
+  const scope = withPrevious ? scopeLabel : 'this section'
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-dashed border-zinc-300 bg-zinc-100/70 px-3 py-2.5 sm:flex-row sm:items-center dark:border-zinc-700 dark:bg-zinc-900/60">
+    <div className="flex flex-col gap-2 rounded-xl border border-dashed border-zinc-300 bg-zinc-100/70 px-3 py-2.5 md:flex-row md:items-center dark:border-zinc-700 dark:bg-zinc-900/60">
       <div className="mr-auto text-sm text-zinc-600 dark:text-zinc-400">
-        <span className="font-medium text-zinc-800 dark:text-zinc-200">End of section {index + 1}</span> · videos{' '}
-        {first.toLocaleString()}–{last.toLocaleString()} of {total.toLocaleString()}
+        <span className="font-medium text-zinc-800 dark:text-zinc-200">{section.title}</span> · {section.detail}
       </div>
-      {canHide && (
-        <div className="flex flex-wrap gap-2">
-          {index > 0 && (
-            <button
-              className="btn flex-1 whitespace-nowrap sm:flex-none"
-              disabled={busy || hideableUpTo === 0}
-              title={`Mark every video of sections 1–${index + 1} as not intended for download`}
-              onClick={() => onHide(true)}
-            >
-              <EyeOffIcon width={15} height={15} />
-              {/* shorter labels on phones, so both buttons fit side by side */}
-              <span className="hidden sm:inline">Hide sections</span>
-              <span className="sm:hidden">Sections</span> 1–{index + 1} ({hideableUpTo.toLocaleString()})
-            </button>
-          )}
-          <button
-            className="btn flex-1 whitespace-nowrap sm:flex-none"
-            disabled={busy || hideable === 0}
-            title={`Mark every video of section ${index + 1} as not intended for download`}
-            onClick={() => onHide(false)}
-          >
-            <EyeOffIcon width={15} height={15} />
-            {index > 0 ? (
-              <>
-                <span className="hidden sm:inline">Hide this section</span>
-                <span className="sm:hidden">This section</span> ({hideable.toLocaleString()})
-              </>
-            ) : (
-              `Hide ${plural(hideable)}`
-            )}
-          </button>
-        </div>
+      {index > 0 && (
+        <label className="flex cursor-pointer items-center gap-2 text-sm whitespace-nowrap text-zinc-600 select-none dark:text-zinc-400">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-indigo-600"
+            checked={includePrevious}
+            onChange={(e) => setIncludePrevious(e.target.checked)}
+          />
+          Include {previousLabel}
+        </label>
       )}
+      <div className="flex flex-wrap gap-2">
+        {canHide && (
+          <button
+            className="btn flex-1 whitespace-nowrap md:flex-none"
+            disabled={busy || c.hideable === 0}
+            title={`Mark every video of ${scope} as not intended for download`}
+            onClick={() => onHide(withPrevious)}
+          >
+            <EyeOffIcon width={15} height={15} /> Hide all ({c.hideable.toLocaleString()})
+          </button>
+        )}
+        {selecting ? (
+          <button
+            className="btn btn-primary flex-1 whitespace-nowrap md:flex-none"
+            disabled={busy || c.selected === 0}
+            title={
+              canHide
+                ? `Schedule the selected videos of ${scope} for download and hide all other videos of it`
+                : `Schedule the selected videos of ${scope} for download`
+            }
+            onClick={() => onSchedule(withPrevious)}
+          >
+            <DownloadIcon width={15} height={15} /> Schedule {c.selected.toLocaleString()}
+            {canHide && <>, hide {c.rest.toLocaleString()}</>}
+          </button>
+        ) : (
+          <button
+            className="btn flex-1 whitespace-nowrap md:flex-none"
+            title="Select the videos to download, then schedule them here"
+            onClick={onStartSelecting}
+          >
+            <CheckIcon width={15} height={15} /> Select to schedule
+          </button>
+        )}
+      </div>
     </div>
   )
 }
@@ -371,9 +429,27 @@ export function VideoGrid({ source }: { source?: string }) {
     [items, view],
   )
 
-  /** Persist status changes, with an undo action restoring the previous statuses. */
+  /**
+   * Video that should keep its place on screen across the next list update. Bulk changes
+   * from a section footer remove a whole block of cards above the viewport; without this the
+   * page would jump (or the browser's scroll anchoring would pick the footer, which then
+   * belongs to the next section, and skip a whole section).
+   */
+  const scrollAnchor = useRef<{ id: number; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const anchor = scrollAnchor.current
+    if (!anchor) return
+    scrollAnchor.current = null
+    const el = document.querySelector(`[data-video-id="${anchor.id}"]`)
+    if (el) window.scrollBy(0, el.getBoundingClientRect().top - anchor.top)
+  }, [items])
+
+  /**
+   * Persist status changes, with an undo action restoring the previous statuses.
+   * `anchorId`: a video (unaffected by the change) that keeps its position on screen.
+   */
   const changeStatus = useCallback(
-    async (changes: StatusChanges, message: string) => {
+    async (changes: StatusChanges, message: string, anchorId?: number) => {
       const ids = Object.values(changes).flat()
       if (ids.length === 0) return
       const before: StatusChanges = {}
@@ -383,6 +459,10 @@ export function VideoGrid({ source }: { source?: string }) {
       setBusy(true)
       try {
         await api.setStatus(changes)
+        // measured after the request, in case the user scrolled meanwhile
+        const anchorEl = anchorId === undefined ? null : document.querySelector(`[data-video-id="${anchorId}"]`)
+        if (anchorId !== undefined && anchorEl)
+          scrollAnchor.current = { id: anchorId, top: anchorEl.getBoundingClientRect().top }
         applyLocal(changes)
         void refreshSources()
         toast(message, 'success', {
@@ -475,24 +555,99 @@ export function VideoGrid({ source }: { source?: string }) {
   )
   const n = selectedIds.length
 
-  // the list is split into sections of `sectionSize` videos, each ending with a footer
-  const sections = useMemo(() => {
-    const out: Video[][] = []
-    for (let i = 0; i < items.length; i += sectionSize) out.push(items.slice(i, i + sectionSize))
+  // Hidden (sorted by upload date) is split into one section per upload day; every other
+  // list into sections of `sectionSize` videos. Each section ends with a footer.
+  const byDay = view === 'dismissed' && (sort === 'published' || sort === 'oldest')
+  const sections = useMemo((): Section[] => {
+    const out: Section[] = []
+    if (byDay) {
+      for (let i = 0; i < items.length; ) {
+        const day = dayKey(items[i].published_at)
+        let j = i + 1
+        while (j < items.length && dayKey(items[j].published_at) === day) j++
+        const videos = items.slice(i, j)
+        const n = `${videos.length.toLocaleString()} video${videos.length === 1 ? '' : 's'}`
+        out.push({
+          key: day ?? 'unknown',
+          start: i,
+          videos,
+          heading: dayLabel(day),
+          title: `End of ${dayLabel(day)}`,
+          detail: n,
+          // the last loaded day may continue on the next page
+          complete: j < items.length || !hasMore,
+        })
+        i = j
+      }
+      return out
+    }
+    for (let i = 0; i < items.length; i += sectionSize) {
+      const videos = items.slice(i, i + sectionSize)
+      const index = out.length
+      const complete = videos.length === sectionSize || !hasMore
+      const first = i + 1
+      const last = complete ? i + videos.length : Math.min(i + sectionSize, total)
+      out.push({
+        key: String(index),
+        start: i,
+        videos,
+        heading: index > 0 ? `Section ${index + 1} · ${first.toLocaleString()}–${last.toLocaleString()}` : null,
+        title: `End of section ${index + 1}`,
+        detail: `videos ${first.toLocaleString()}–${last.toLocaleString()} of ${total.toLocaleString()}`,
+        complete,
+      })
+    }
     return out
-  }, [items, sectionSize])
-  const multiSection = total > sectionSize
+  }, [items, byDay, sectionSize, hasMore, total])
+  // a single short list needs no footer
+  const showFooters = byDay || total > sectionSize
+
+  const scopeLabels = (index: number) =>
+    byDay
+      ? { scope: `these ${index + 1} days`, previous: index === 1 ? 'the day above' : `the ${index} days above` }
+      : {
+          scope: `sections 1–${index + 1}`,
+          previous: index === 1 ? 'section 1' : `sections 1–${index}`,
+        }
+
+  /** Videos of a section, optionally with all previous ones, and the first video after them. */
+  const sectionScope = (index: number, includePrevious: boolean) => {
+    const from = includePrevious ? 0 : sections[index].start
+    const to = sections[index].start + sections[index].videos.length
+    return { videos: items.slice(from, to), next: items[to]?.id }
+  }
+  const isRest = (v: Video) => !selected.has(v.id) && v.status === 'new' && !v.ignored
+  const footerCounts = (videos: Video[]): FooterCounts => {
+    const c = { hideable: 0, selected: 0, rest: 0 }
+    for (const v of videos) {
+      if (v.status !== 'dismissed') c.hideable++
+      if (selected.has(v.id)) c.selected++
+      else if (isRest(v)) c.rest++
+    }
+    return c
+  }
 
   /** Hide (= mark as not intended for download) a section, optionally with all previous ones. */
   const hideSections = (index: number, includePrevious: boolean) => {
-    const from = includePrevious ? 0 : index
-    const ids = sections
-      .slice(from, index + 1)
-      .flat()
-      .filter((v) => v.status !== 'dismissed')
-      .map((v) => v.id)
-    const what = includePrevious ? `sections 1–${index + 1}` : `section ${index + 1}`
-    void changeStatus({ dismissed: ids }, `Hid ${ids.length} video${ids.length === 1 ? '' : 's'} of ${what}`)
+    const { videos, next } = sectionScope(index, includePrevious)
+    const ids = videos.filter((v) => v.status !== 'dismissed').map((v) => v.id)
+    const what = includePrevious && index > 0 ? scopeLabels(index).scope : byDay ? 'this day' : `section ${index + 1}`
+    void changeStatus({ dismissed: ids }, `Hid ${ids.length} video${ids.length === 1 ? '' : 's'} of ${what}`, next)
+  }
+
+  /**
+   * Schedule the selected videos of a section (optionally with all previous ones) and, outside
+   * Hidden, hide the rest of the section's videos to review.
+   */
+  const scheduleSections = (index: number, includePrevious: boolean) => {
+    const { videos, next } = sectionScope(index, includePrevious)
+    const picked = videos.filter((v) => selected.has(v.id)).map((v) => v.id)
+    const rest = view === 'dismissed' ? [] : videos.filter(isRest).map((v) => v.id)
+    void changeStatus(
+      { scheduled: picked, dismissed: rest },
+      rest.length > 0 ? `Scheduled ${picked.length}, hid ${rest.length}` : `Scheduled ${picked.length} for download`,
+      next,
+    )
   }
 
   const viewInfo = VIEWS.find((v) => v.id === view)!
@@ -553,52 +708,53 @@ export function VideoGrid({ source }: { source?: string }) {
           {debouncedQ ? 'No videos match your search.' : viewInfo.empty}
         </div>
       )}
-      {sections.map((section, i) => {
-        const first = i * sectionSize + 1
-        const last = first + section.length - 1
-        // a section is complete once all of its videos are loaded
-        const complete = section.length === sectionSize || !hasMore
-        const hideable = (list: Video[]) => list.reduce((c, v) => c + (v.status === 'dismissed' ? 0 : 1), 0)
-        return (
-          <section key={i} className="flex flex-col gap-3" aria-label={`Section ${i + 1}`}>
-            {i > 0 && (
-              <div className="flex items-center gap-3 pt-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
-                <span>
-                  Section {i + 1} · {first.toLocaleString()}–
-                  {(complete ? last : Math.min(i * sectionSize + sectionSize, total)).toLocaleString()}
-                </span>
-                <span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+      {/* overflow-anchor: scroll positions across bulk changes are kept by `scrollAnchor` */}
+      <div className="flex flex-col gap-4 [overflow-anchor:none]">
+        {sections.map((section, i) => {
+          const labels = scopeLabels(i)
+          return (
+            <section key={section.key} className="flex flex-col gap-3" aria-label={section.heading ?? 'Section 1'}>
+              {section.heading && (
+                <div
+                  className={`flex items-center gap-3 text-xs font-semibold tracking-wide text-zinc-500 uppercase ${i > 0 ? 'pt-2' : ''}`}
+                >
+                  <span>{section.heading}</span>
+                  <span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                {section.videos.map((v) => (
+                  <VideoCard
+                    key={v.id}
+                    video={v}
+                    selecting={selecting}
+                    selected={selected.has(v.id)}
+                    onToggleSelect={toggleSelect}
+                    onStatus={onStatus}
+                    onUnignore={onUnignore}
+                  />
+                ))}
               </div>
-            )}
-            <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-              {section.map((v) => (
-                <VideoCard
-                  key={v.id}
-                  video={v}
+              {section.complete && showFooters && (
+                <SectionFooter
+                  index={i}
+                  section={section}
+                  scopeLabel={labels.scope}
+                  previousLabel={labels.previous}
+                  own={footerCounts(section.videos)}
+                  upTo={footerCounts(items.slice(0, section.start + section.videos.length))}
+                  canHide={view !== 'dismissed'}
                   selecting={selecting}
-                  selected={selected.has(v.id)}
-                  onToggleSelect={toggleSelect}
-                  onStatus={onStatus}
-                  onUnignore={onUnignore}
+                  busy={busy}
+                  onStartSelecting={() => setSelecting(true)}
+                  onHide={(includePrevious) => hideSections(i, includePrevious)}
+                  onSchedule={(includePrevious) => scheduleSections(i, includePrevious)}
                 />
-              ))}
-            </div>
-            {complete && (multiSection || i > 0 || section.length === sectionSize) && (
-              <SectionFooter
-                index={i}
-                first={first}
-                last={last}
-                total={total}
-                hideable={hideable(section)}
-                hideableUpTo={hideable(sections.slice(0, i + 1).flat())}
-                canHide={view !== 'dismissed'}
-                busy={busy}
-                onHide={(includePrevious) => hideSections(i, includePrevious)}
-              />
-            )}
-          </section>
-        )
-      })}
+              )}
+            </section>
+          )
+        })}
+      </div>
       {hasMore && (
         <div ref={sentinel} className="flex justify-center py-4">
           <button className="btn" disabled={loading} onClick={() => void load(items.length)}>

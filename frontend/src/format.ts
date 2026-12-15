@@ -38,3 +38,21 @@ export function dateTime(iso: string | null | undefined): string {
 export function compactNumber(n: number): string {
   return new Intl.NumberFormat(undefined, { notation: 'compact' }).format(n)
 }
+
+/** Local calendar day (YYYY-MM-DD) of a timestamp, or null when missing/invalid. */
+export function dayKey(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return null
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+
+/** Human-readable label of a dayKey() value. */
+export function dayLabel(key: string | null): string {
+  if (!key) return 'Unknown upload date'
+  const [y, m, d] = key.split('-').map(Number)
+  return dayFmt.format(new Date(y, m - 1, d))
+}
