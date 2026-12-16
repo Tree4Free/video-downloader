@@ -39,6 +39,12 @@ React UI.
   the format selector and extra yt-dlp arguments are set under **Settings**, where yt-dlp can also be
   updated. Sites that only serve HD to logged-in users: store a `cookies.txt` export of a logged-in
   browser on the source's **Configure** page.
+* **Renaming a source:** the source id (its folder name under `sources/`) can be changed with
+  **Rename source** on the source's **Configure** page. Its settings, cataloged videos (with their
+  review status), run history, cookies, cached thumbnails and downloaded files move to the new id;
+  the `<source id>` folder in the download folder is renamed and the stored file paths are updated.
+  Renaming is refused while a crawl or a download of the source is running. The display name is
+  the `name` in the script's `meta()` and can be changed by editing the script.
 * Thumbnails are proxied through the backend (`/api/videos/{id}/thumbnail`) with the source's
   user agent and a `Referer`, and cached on disk, so the browser never contacts the sources.
 

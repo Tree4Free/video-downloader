@@ -719,6 +719,38 @@ impl Downloader {
 
     // -- cookies --------------------------------------------------------------
 
+    pub fn download_dir(&self) -> &Path {
+        &self.cfg.download_dir
+    }
+
+    /// Keeps the queue from starting jobs while the guard lives.
+    pub async fn hold_queue(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.tick_lock.lock().await
+    }
+
+    /// Whether yt-dlp is running for a video of the source.
+    pub async fn is_downloading(&self, source_id: &str) -> sqlx::Result<bool> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM downloads d JOIN videos v ON v.id = d.video_id
+             WHERE d.status = 'downloading' AND v.source_id = ?",
+        )
+        .bind(source_id)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(n > 0)
+    }
+
+    /// Paths of the downloaded files of a source.
+    pub async fn file_paths(&self, source_id: &str) -> sqlx::Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT d.file_path FROM downloads d JOIN videos v ON v.id = d.video_id
+             WHERE d.file_path IS NOT NULL AND v.source_id = ?",
+        )
+        .bind(source_id)
+        .fetch_all(&self.db)
+        .await
+    }
+
     pub fn cookies_path(&self, source_id: &str) -> Option<PathBuf> {
         valid_id(source_id).then(|| self.cfg.cookies_dir.join(format!("{source_id}.txt")))
     }

@@ -228,6 +228,12 @@ impl Registry {
         self.refresh(id).ok_or_else(|| "source could not be loaded".to_string())
     }
 
+    /// Re-register a source whose directory was moved from `old` to `new`. Blocking.
+    pub fn renamed(&self, old: &str, new: &str) {
+        self.entries.write().unwrap().remove(old);
+        self.refresh(new);
+    }
+
     /// Delete the source directory. Blocking.
     pub fn remove(&self, id: &str) -> Result<(), String> {
         if !valid_id(id) {

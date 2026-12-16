@@ -3,6 +3,7 @@ mod crawler;
 mod db;
 mod downloads;
 mod registry;
+mod rename;
 mod script;
 #[cfg(test)]
 mod tests;

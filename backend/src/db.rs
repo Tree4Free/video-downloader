@@ -192,6 +192,61 @@ pub async fn delete_source_data(db: &Db, id: &str) -> sqlx::Result<()> {
     tx.commit().await
 }
 
+/// Moves a source's settings, videos and runs to a new id, and rewrites the
+/// paths of its downloaded files with `file_paths` (old path -> new path).
+/// Fails if the new id already has videos or runs.
+pub async fn rename_source(db: &Db, old: &str, new: &str, file_paths: &[(String, String)]) -> Result<(), String> {
+    let err = |e: sqlx::Error| format!("database error: {e}");
+    let mut tx = db.begin().await.map_err(err)?;
+    let taken: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM videos WHERE source_id = ?1) + (SELECT COUNT(*) FROM runs WHERE source_id = ?1)",
+    )
+    .bind(new)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(err)?;
+    if taken > 0 {
+        return Err(format!("a source `{new}` already has videos or runs"));
+    }
+    // an empty row may exist for the new id (an old source without data)
+    sqlx::query("DELETE FROM sources WHERE id = ?")
+        .bind(new)
+        .execute(&mut *tx)
+        .await
+        .map_err(err)?;
+    sqlx::query("UPDATE sources SET id = ?, updated_at = ? WHERE id = ?")
+        .bind(new)
+        .bind(now_str())
+        .bind(old)
+        .execute(&mut *tx)
+        .await
+        .map_err(err)?;
+    for sql in [
+        "UPDATE videos SET source_id = ? WHERE source_id = ?",
+        "UPDATE runs SET source_id = ? WHERE source_id = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(new)
+            .bind(old)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+    }
+    for (from, to) in file_paths {
+        sqlx::query(
+            "UPDATE downloads SET file_path = ? WHERE file_path = ?
+             AND video_id IN (SELECT id FROM videos WHERE source_id = ?)",
+        )
+        .bind(to)
+        .bind(from)
+        .bind(new)
+        .execute(&mut *tx)
+        .await
+        .map_err(err)?;
+    }
+    tx.commit().await.map_err(err)
+}
+
 pub async fn delete_source_videos(db: &Db, id: &str) -> sqlx::Result<u64> {
     Ok(sqlx::query("DELETE FROM videos WHERE source_id = ?")
         .bind(id)

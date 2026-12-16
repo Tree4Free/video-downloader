@@ -173,6 +173,18 @@ impl ThumbnailProxy {
         })
     }
 
+    /// Move the cached thumbnails of a source to a new source id. The cache is
+    /// dropped instead if it can't be moved (it is only a cache).
+    pub async fn rename_source(&self, old: &str, new: &str) {
+        if let Some(dir) = &self.cache_dir {
+            let (from, to) = (dir.join(old), dir.join(new));
+            let _ = tokio::fs::remove_dir_all(&to).await;
+            if tokio::fs::metadata(&from).await.is_ok() && tokio::fs::rename(&from, &to).await.is_err() {
+                let _ = tokio::fs::remove_dir_all(&from).await;
+            }
+        }
+    }
+
     /// Drop all cached thumbnails of a source.
     pub async fn clear_source(&self, source_id: &str) {
         if let Some(dir) = &self.cache_dir {

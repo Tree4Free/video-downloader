@@ -279,6 +279,12 @@ export const api = {
   source: (id: string) => request<SourceDetail>('GET', `/api/sources/${enc(id)}`),
   reload: () => request<Source[]>('POST', '/api/sources/reload'),
   upload: (form: FormData) => request<SourceDetail>('POST', '/api/sources', form),
+  renameSource: (id: string, newId: string) =>
+    request<{ id: string; moved_download_dir: string | null; moved_files: number }>(
+      'POST',
+      `/api/sources/${enc(id)}/rename`,
+      { id: newId },
+    ),
   deleteSource: (id: string, purge: boolean) =>
     request<unknown>('DELETE', `/api/sources/${enc(id)}?purge=${purge ? 'true' : 'false'}`),
   saveConfig: (id: string, config: unknown) => request<SourceDetail>('PUT', `/api/sources/${enc(id)}/config`, config),

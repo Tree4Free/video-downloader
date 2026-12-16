@@ -1,7 +1,7 @@
 //! Executes source scripts: single page fetches, update/backfill crawls,
 //! dry runs and filter re-application.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -119,6 +119,23 @@ pub struct Crawler {
     pub db: Db,
     pub registry: Arc<Registry>,
     active: Mutex<HashMap<String, ActiveRun>>,
+    /// sources that must not start runs right now (e.g. while being renamed)
+    locked: Mutex<HashSet<String>>,
+}
+
+/// Keeps runs of some sources from starting until dropped.
+pub struct SourceLock<'a> {
+    crawler: &'a Crawler,
+    ids: Vec<String>,
+}
+
+impl Drop for SourceLock<'_> {
+    fn drop(&mut self) {
+        let mut locked = self.crawler.locked.lock().unwrap();
+        for id in &self.ids {
+            locked.remove(id);
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -298,11 +315,29 @@ impl Crawler {
             db,
             registry,
             active: Mutex::new(HashMap::new()),
+            locked: Mutex::new(HashSet::new()),
         }
     }
 
     pub fn active_runs(&self) -> Vec<ActiveRun> {
         self.active.lock().unwrap().values().cloned().collect()
+    }
+
+    /// Keeps the sources from starting runs while the returned lock lives.
+    /// Fails if one of them is running or already locked.
+    pub fn lock_sources(&self, ids: &[&str]) -> Result<SourceLock<'_>, CrawlError> {
+        let active = self.active.lock().unwrap();
+        let mut locked = self.locked.lock().unwrap();
+        if let Some(id) = ids.iter().find(|id| active.contains_key(**id) || locked.contains(**id)) {
+            return Err(CrawlError::Busy(id.to_string()));
+        }
+        for id in ids {
+            locked.insert(id.to_string());
+        }
+        Ok(SourceLock {
+            crawler: self,
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+        })
     }
 
     pub fn active_run(&self, source_id: &str) -> Option<ActiveRun> {
@@ -372,7 +407,7 @@ impl Crawler {
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut active = self.active.lock().unwrap();
-            if active.contains_key(source_id) {
+            if active.contains_key(source_id) || self.locked.lock().unwrap().contains(source_id) {
                 return Err(CrawlError::Busy(source_id.to_string()));
             }
             // reserve the slot before awaiting anything else
