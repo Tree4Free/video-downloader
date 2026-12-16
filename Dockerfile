@@ -40,13 +40,16 @@ FROM debian:bookworm-slim
 COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN useradd --system --uid 1000 --home /data app
 WORKDIR /app
-# owned by the app user so "Update yt-dlp" in the settings can replace it
-COPY --from=ytdlp --chown=app /yt-dlp /app/bin/yt-dlp
-RUN chown app /app/bin
+# writable for every user, so "Update yt-dlp" in the settings can replace it even when the
+# container runs as another uid (e.g. `user: "568:568"` in the compose file)
+COPY --from=ytdlp --chmod=777 /yt-dlp /app/bin/yt-dlp
+RUN chmod 777 /app/bin
 COPY --from=backend /app/backend/target/release/video-downloader /app/video-downloader
 COPY --from=frontend /app/frontend/dist /app/static
 COPY sources /app/example-sources
-ENV DATA_DIR=/data \
+# HOME also for uids without a passwd entry, so yt-dlp can keep its cache in /data/.cache
+ENV HOME=/data \
+    DATA_DIR=/data \
     SOURCES_DIR=/data/sources \
     STATIC_DIR=/app/static \
     EXAMPLE_SOURCES_DIR=/app/example-sources \

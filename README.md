@@ -73,11 +73,14 @@ or share than the database. `docker-compose.yml` bind mounts `./downloads` there
 host folder, e.g. `- /mnt/media/videos:/downloads`. Files are organized by the file name template
 under **Settings** (default `<source id>/<title> [<id>].<ext>`).
 
-The server runs as uid `1000` inside the container, so the host folder must be writable by that
-user. Create it before the first start (Docker would otherwise create it owned by root) and hand it
-over, e.g. `mkdir -p downloads && sudo chown 1000 downloads`. Alternatively run the container as
-your own user with e.g. `user: "1001:1001"` in the compose file (your ids from `id -u` and
-`id -g`); the `./data` folder then needs to be owned by that user as well. If the folder isn't
+The server runs as uid `1000` inside the container by default, so the host folders must be
+writable by that user. Create them before the first start (Docker would otherwise create them owned
+by root) and hand them over, e.g. `mkdir -p data downloads && sudo chown 1000 data downloads`.
+
+To run as another user, e.g. the TrueNAS `apps` user, set `user: "568:568"` in the compose file
+(or your own ids from `id -u` and `id -g`) and give `./data` and the downloads folder to that user:
+`sudo chown -R 568:568 data downloads`. The image works with any uid: `HOME` points to `/data`, and
+the bundled yt-dlp can be updated from **Settings** whoever runs it. If the download folder isn't
 writable, **Settings** shows an error and downloads fail with a message saying so. A different
 path inside the container can be set with `DOWNLOAD_DIR`.
 
