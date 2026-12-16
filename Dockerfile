@@ -51,12 +51,13 @@ ENV DATA_DIR=/data \
     STATIC_DIR=/app/static \
     EXAMPLE_SOURCES_DIR=/app/example-sources \
     YTDLP_PATH=/app/bin/yt-dlp \
-    DOWNLOAD_DIR=/data/downloads \
+    DOWNLOAD_DIR=/downloads \
     BIND=0.0.0.0:8080 \
     RUST_LOG=info,sqlx=warn
-RUN mkdir -p /data && chown app /data
+RUN mkdir -p /data /downloads && chown app /data /downloads
 USER app
-VOLUME ["/data"]
+# /data: database, sources, cookies, thumbnails; /downloads: downloaded videos
+VOLUME ["/data", "/downloads"]
 EXPOSE 8080
 STOPSIGNAL SIGTERM
 CMD ["/app/video-downloader"]
