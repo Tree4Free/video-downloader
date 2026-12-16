@@ -252,6 +252,35 @@ function ConfigureTab({ source, reload }: { source: SourceDetail; reload: () => 
               Delete cataloged videos
             </button>
             <button
+              className="btn"
+              disabled={!!saving || !!source.active_run}
+              title={source.active_run ? 'Wait for the running job to finish' : undefined}
+              onClick={async () => {
+                const input = prompt(
+                  `New id for "${source.id}" (lowercase letters, digits, - and _).\n` +
+                    'Settings, videos, run history, cookies, thumbnails and downloaded files move along.',
+                  source.id,
+                )
+                const newId = input?.trim()
+                if (!newId || newId === source.id) return
+                setSaving('rename')
+                try {
+                  const r = await api.renameSource(source.id, newId)
+                  const files = r.moved_files === 1 ? '1 downloaded file' : `${r.moved_files} downloaded files`
+                  toast(`Source renamed to ${r.id}${r.moved_download_dir ? `, moved ${files}` : ''}`, 'success')
+                  await refreshSources()
+                  bumpCatalog()
+                  navigate(`/sources/${encodeURIComponent(r.id)}/configure`)
+                } catch (e) {
+                  toast(errorMessage(e), 'error')
+                } finally {
+                  setSaving(null)
+                }
+              }}
+            >
+              Rename source
+            </button>
+            <button
               className="btn btn-danger"
               disabled={!!saving}
               onClick={async () => {

@@ -80,6 +80,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/sources", get(list_sources).post(upload_source))
         .route("/api/sources/reload", post(reload_sources))
         .route("/api/sources/{id}", get(get_source).delete(delete_source))
+        .route("/api/sources/{id}/rename", post(rename_source))
         .route("/api/sources/{id}/config", put(put_config))
         .route("/api/sources/{id}/settings", put(put_settings))
         .route("/api/sources/{id}/enabled", put(put_enabled))
@@ -355,6 +356,34 @@ async fn reload_sources(State(st): S) -> ApiResult<Json<Value>> {
         db::ensure_source(&st.db, &e.id).await?;
     }
     list_sources(State(st)).await
+}
+
+#[derive(Deserialize)]
+struct RenameBody {
+    id: String,
+}
+
+/// Renames a source and moves its settings, videos, runs, cookies, thumbnails
+/// and downloaded files to the new id.
+async fn rename_source(State(st): S, Path(id): Path<String>, Json(b): Json<RenameBody>) -> ApiResult<Json<Value>> {
+    use crate::rename::{self, RenameError};
+    let services = rename::Services {
+        db: &st.db,
+        registry: &st.registry,
+        crawler: &st.crawler,
+        downloader: &st.downloader,
+        thumbs: Some(&st.thumbs),
+    };
+    let result = rename::rename_source(&services, &id, &b.id).await.map_err(|e| {
+        let status = match &e {
+            RenameError::Invalid(_) => StatusCode::BAD_REQUEST,
+            RenameError::NotFound(_) => StatusCode::NOT_FOUND,
+            RenameError::Conflict(_) => StatusCode::CONFLICT,
+            RenameError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        ApiError(status, e.to_string())
+    })?;
+    Ok(Json(json!(result)))
 }
 
 #[derive(Deserialize)]

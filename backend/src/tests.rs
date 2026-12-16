@@ -788,3 +788,120 @@ async fn download_can_be_cancelled_and_stops_when_unscheduled() {
         .unwrap();
     assert!(gone.is_none());
 }
+
+// ---------------------------------------------------------------------------
+// renaming a source
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rename_moves_everything_to_the_new_id() {
+    use crate::rename::{RenameError, Services, rename_source};
+
+    let base = mock_server().await;
+    let env = setup().await;
+    db::set_source_config(
+        &env.db,
+        "html-listing",
+        &json!({
+            "start_url": format!("{base}/list?page=1"),
+            "item_selector": "article.video",
+            "link_selector": "a[href]",
+            "title_selector": "h3",
+            "id_regex": "/watch/(\\w+)"
+        }),
+    )
+    .await
+    .unwrap();
+    let (d, dir) = downloader(&env).await;
+    let thumbs_dir = env._dir.join("thumbs");
+    std::fs::create_dir_all(thumbs_dir.join("html-listing")).unwrap();
+    std::fs::write(thumbs_dir.join("html-listing/0123"), "img").unwrap();
+    let thumbs = crate::thumbs::ThumbnailProxy::new(Some(thumbs_dir.clone())).unwrap();
+    let services = Services {
+        db: &env.db,
+        registry: &env.registry,
+        crawler: &env.crawler,
+        downloader: &d,
+        thumbs: Some(&thumbs),
+    };
+
+    let first = run(&env, "html-listing", RunMode::Manual, true).await;
+    assert_eq!(first.status, "success", "{:?}", first.error);
+    let ok = insert_video(&env, "ok", "http://site.test/videos/ok").await;
+    let slow = insert_video(&env, "slow", "http://site.test/videos/slow").await;
+    d.set_cookies("html-listing", Some(".site.test	TRUE	/	FALSE	0	sid	secret"))
+        .await
+        .unwrap();
+
+    // a running download blocks the rename
+    db::set_video_status(&env.db, &[("scheduled", &[slow])]).await.unwrap();
+    d.tick().await.unwrap();
+    assert_eq!(job_of(&env, slow).await.status, "downloading");
+    let err = rename_source(&services, "html-listing", "my-listing")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RenameError::Conflict(_)), "{err}");
+    assert!(env.registry.get("html-listing").is_some());
+    d.cancel(job_of(&env, slow).await.id).await.unwrap();
+    db::set_video_status(&env.db, &[("new", &[slow])]).await.unwrap();
+
+    // a finished download in the source's download folder
+    db::set_video_status(&env.db, &[("scheduled", &[ok])]).await.unwrap();
+    drain(&d, &env).await;
+    let job = job_of(&env, ok).await;
+    let old_file = dir.join("files/html-listing/ok.mp4");
+    std::fs::create_dir_all(old_file.parent().unwrap()).unwrap();
+    std::fs::rename(job.file_path.unwrap(), &old_file).unwrap();
+    sqlx::query("UPDATE downloads SET file_path = ? WHERE id = ?")
+        .bind(old_file.to_string_lossy())
+        .bind(job.id)
+        .execute(&env.db)
+        .await
+        .unwrap();
+
+    // invalid or taken ids are refused
+    for (new, conflict) in [("Bad Id", false), ("html-listing", false), ("peertube", true)] {
+        let err = rename_source(&services, "html-listing", new).await.unwrap_err();
+        assert_eq!(matches!(err, RenameError::Conflict(_)), conflict, "{new}: {err}");
+    }
+    assert!(matches!(
+        rename_source(&services, "nope", "other").await.unwrap_err(),
+        RenameError::NotFound(_)
+    ));
+
+    let before = videos(&env, "html-listing", "all").await.total;
+    let result = rename_source(&services, "html-listing", "my-listing").await.unwrap();
+    assert_eq!(result.moved_files, 1);
+
+    // script, settings, videos and runs
+    assert!(env.registry.get("html-listing").is_none());
+    assert!(env.registry.get("my-listing").unwrap().loaded.is_ok());
+    assert!(db::get_source(&env.db, "html-listing").await.unwrap().is_none());
+    let row = db::get_source(&env.db, "my-listing").await.unwrap().unwrap();
+    assert_eq!(row.settings_json()["max_pages"], 10);
+    assert_eq!(videos(&env, "my-listing", "all").await.total, before);
+    assert_eq!(videos(&env, "html-listing", "all").await.total, 0);
+    assert_eq!(
+        db::get_run(&env.db, first.id).await.unwrap().unwrap().source_id,
+        "my-listing"
+    );
+    assert_eq!(db::get_video(&env.db, ok).await.unwrap().unwrap().status, "scheduled");
+
+    // cookies, thumbnails and downloaded files
+    assert!(!dir.join("cookies/html-listing.txt").exists());
+    assert!(dir.join("cookies/my-listing.txt").exists());
+    assert!(thumbs_dir.join("my-listing/0123").exists());
+    assert!(!thumbs_dir.join("html-listing").exists());
+    let new_file = dir.join("files/my-listing/ok.mp4");
+    assert!(!old_file.exists());
+    assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "video-bytes");
+    assert_eq!(
+        job_of(&env, ok).await.file_path.as_deref(),
+        Some(new_file.to_string_lossy().as_ref())
+    );
+
+    // the renamed source crawls under its new id
+    let again = run(&env, "my-listing", RunMode::Manual, true).await;
+    assert_eq!(again.status, "success", "{:?}", again.error);
+    assert_eq!(videos(&env, "my-listing", "all").await.total, before);
+}
