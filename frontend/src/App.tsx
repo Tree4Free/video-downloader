@@ -3,6 +3,7 @@ import { Layout } from './components/Layout'
 import { VideoGrid } from './components/VideoGrid'
 import { SourcePage } from './pages/SourcePage'
 import { SettingsPage } from './pages/SettingsPage'
+import { DownloadsPage } from './pages/DownloadsPage'
 import { NewSourcePage, SourcesPage } from './pages/SourcesPage'
 import { AppProvider } from './state'
 
@@ -25,6 +26,7 @@ export default function App() {
             <Route path="/sources" element={<SourcesPage />} />
             <Route path="/sources/new" element={<NewSourcePage />} />
             <Route path="/sources/:id/*" element={<SourcePage />} />
+            <Route path="/downloads" element={<DownloadsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<p className="text-sm text-zinc-500">Not found.</p>} />
           </Routes>

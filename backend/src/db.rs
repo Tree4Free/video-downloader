@@ -274,7 +274,14 @@ pub struct VideoRow {
     pub first_run_id: Option<i64>,
     pub status: String,
     pub status_changed_at: Option<String>,
+    /// status of the video's download job (only filled by queries that join it)
+    #[sqlx(default)]
+    pub download_status: Option<String>,
 }
+
+/// Selects a video row plus the status of its download job.
+const VIDEO_COLUMNS: &str =
+    "videos.*, (SELECT d.status FROM downloads d WHERE d.video_id = videos.id) AS download_status";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Video {
@@ -297,6 +304,8 @@ pub struct Video {
     pub last_seen_at: String,
     pub status: String,
     pub status_changed_at: Option<String>,
+    /// queued | downloading | done | failed, `null` without a download job
+    pub download_status: Option<String>,
 }
 
 impl From<VideoRow> for Video {
@@ -321,6 +330,7 @@ impl From<VideoRow> for Video {
             last_seen_at: r.last_seen_at,
             status: r.status,
             status_changed_at: r.status_changed_at,
+            download_status: r.download_status,
         }
     }
 }
@@ -532,7 +542,7 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
     }
     let total = cq.fetch_one(db).await?;
 
-    let sql = format!("SELECT * FROM videos {where_sql} ORDER BY {order} LIMIT ? OFFSET ?");
+    let sql = format!("SELECT {VIDEO_COLUMNS} FROM videos {where_sql} ORDER BY {order} LIMIT ? OFFSET ?");
     let mut lq = sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(sql));
     for b in &binds {
         lq = lq.bind(b);
@@ -547,10 +557,12 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
 }
 
 pub async fn get_video(db: &Db, id: i64) -> sqlx::Result<Option<Video>> {
-    let r: Option<VideoRow> = sqlx::query_as("SELECT * FROM videos WHERE id = ?")
-        .bind(id)
-        .fetch_optional(db)
-        .await?;
+    let r: Option<VideoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {VIDEO_COLUMNS} FROM videos WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
     Ok(r.map(Video::from))
 }
 
@@ -762,12 +774,31 @@ pub async fn prune_runs(db: &Db, keep_per_source: i64) -> sqlx::Result<()> {
 pub struct AppSettings {
     /// The video list starts a new section after this many videos.
     pub video_section_size: u32,
+    /// Download scheduled videos with yt-dlp in the background.
+    pub downloads_enabled: bool,
+    /// Number of downloads running at the same time.
+    pub download_concurrency: u32,
+    /// A failed download is retried until it failed this many times.
+    pub download_max_attempts: u32,
+    /// yt-dlp format selector (`-f`); empty = yt-dlp's default, i.e. the best quality.
+    pub download_format: String,
+    /// yt-dlp output template, relative to the download directory.
+    /// `{source}` is replaced by the source id.
+    pub download_output_template: String,
+    /// Extra yt-dlp arguments, separated by whitespace (e.g. `--limit-rate 5M`).
+    pub download_extra_args: String,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             video_section_size: 250,
+            downloads_enabled: true,
+            download_concurrency: 1,
+            download_max_attempts: 3,
+            download_format: String::new(),
+            download_output_template: Self::DEFAULT_OUTPUT_TEMPLATE.to_string(),
+            download_extra_args: String::new(),
         }
     }
 }
@@ -775,11 +806,33 @@ impl Default for AppSettings {
 impl AppSettings {
     pub const SECTION_SIZE_MIN: u32 = 10;
     pub const SECTION_SIZE_MAX: u32 = 5000;
+    pub const CONCURRENCY_MAX: u32 = 8;
+    pub const MAX_ATTEMPTS_MAX: u32 = 20;
+    pub const DEFAULT_OUTPUT_TEMPLATE: &str = "{source}/%(title).150B [%(id)s].%(ext)s";
 
     pub fn validate(&self) -> Result<(), String> {
         let (min, max) = (Self::SECTION_SIZE_MIN, Self::SECTION_SIZE_MAX);
         if !(min..=max).contains(&self.video_section_size) {
             return Err(format!("video_section_size must be between {min} and {max}"));
+        }
+        if !(1..=Self::CONCURRENCY_MAX).contains(&self.download_concurrency) {
+            return Err(format!(
+                "download_concurrency must be between 1 and {}",
+                Self::CONCURRENCY_MAX
+            ));
+        }
+        if !(1..=Self::MAX_ATTEMPTS_MAX).contains(&self.download_max_attempts) {
+            return Err(format!(
+                "download_max_attempts must be between 1 and {}",
+                Self::MAX_ATTEMPTS_MAX
+            ));
+        }
+        let template = self.download_output_template.trim();
+        if template.is_empty() {
+            return Err("download_output_template must not be empty".into());
+        }
+        if template.starts_with('/') || template.split(['/', '\\']).any(|part| part == "..") {
+            return Err("download_output_template must be a relative path inside the download directory".into());
         }
         Ok(())
     }

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::crawler::{CrawlError, CrawlSettings, Crawler, RunMode, RunRequest};
 use crate::db::{self, Db};
+use crate::downloads;
 use crate::registry::{Registry, SourceEntry, valid_id};
 use crate::script;
 
@@ -21,6 +22,7 @@ pub struct AppState {
     pub registry: Arc<Registry>,
     pub crawler: Arc<Crawler>,
     pub thumbs: Arc<crate::thumbs::ThumbnailProxy>,
+    pub downloader: Arc<crate::downloads::Downloader>,
 }
 
 type S = State<Arc<AppState>>;
@@ -90,6 +92,17 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/sources/{id}/reapply-filter", post(reapply_filter))
         .route("/api/sources/{id}/videos", axum::routing::delete(delete_videos))
         .route("/api/sources/{id}/assets/{*path}", get(get_asset))
+        .route(
+            "/api/sources/{id}/cookies",
+            get(get_cookies).put(put_cookies).delete(delete_cookies),
+        )
+        .route("/api/downloads", get(list_downloads))
+        .route("/api/downloads/retry-failed", post(retry_failed_downloads))
+        .route("/api/downloads/tool", get(get_download_tool))
+        .route("/api/downloads/tool/update", post(update_download_tool))
+        .route("/api/downloads/{id}", get(get_download))
+        .route("/api/downloads/{id}/retry", post(retry_download))
+        .route("/api/downloads/{id}/cancel", post(cancel_download))
         .route("/api/videos", get(list_videos))
         .route("/api/videos/status", post(set_video_status))
         .route("/api/videos/{id}", get(get_video).patch(patch_video))
@@ -549,6 +562,7 @@ async fn set_video_status(
         return Err(ApiError::bad_request("too many videos in one request (max 10000)"));
     }
     let updated = db::set_video_status(&st.db, &changes).await?;
+    st.downloader.wake();
     Ok(Json(json!({ "updated": updated })))
 }
 
@@ -574,6 +588,7 @@ async fn put_app_settings(State(st): S, Json(body): Json<Value>) -> ApiResult<Js
         serde_json::from_value(merged).map_err(|e| ApiError::bad_request(format!("invalid settings: {e}")))?;
     settings.validate().map_err(ApiError::bad_request)?;
     db::set_app_settings(&st.db, &settings).await?;
+    st.downloader.wake();
     Ok(Json(settings))
 }
 
@@ -609,4 +624,95 @@ async fn get_run(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<db::RunRow
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("run not found"))
+}
+
+// ---------------------------------------------------------------------------
+// downloads
+// ---------------------------------------------------------------------------
+
+async fn list_downloads(
+    State(st): S,
+    Query(q): Query<downloads::DownloadQuery>,
+) -> ApiResult<Json<downloads::DownloadPage>> {
+    Ok(Json(downloads::list(&st.db, &q).await?))
+}
+
+async fn get_download(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<downloads::DownloadItem>> {
+    downloads::get(&st.db, id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("download not found"))
+}
+
+async fn retry_download(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<downloads::DownloadItem>> {
+    if !downloads::retry(&st.db, id).await? {
+        downloads::get(&st.db, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("download not found"))?;
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "download is already queued or running".into(),
+        ));
+    }
+    st.downloader.wake();
+    get_download(State(st), Path(id)).await
+}
+
+async fn retry_failed_downloads(State(st): S) -> ApiResult<Json<Value>> {
+    let n = downloads::retry_all_failed(&st.db).await?;
+    st.downloader.wake();
+    Ok(Json(json!({ "queued": n })))
+}
+
+async fn cancel_download(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    downloads::get(&st.db, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("download not found"))?;
+    Ok(Json(json!({ "cancelled": st.downloader.cancel(id).await? })))
+}
+
+async fn get_download_tool(State(st): S) -> Json<downloads::ToolInfo> {
+    Json(st.downloader.tool_info().await)
+}
+
+async fn update_download_tool(State(st): S) -> ApiResult<Json<Value>> {
+    let output = st
+        .downloader
+        .update_tool()
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("yt-dlp update failed: {e}")))?;
+    let info = st.downloader.tool_info().await;
+    Ok(Json(json!({ "output": output, "tool": info })))
+}
+
+async fn get_cookies(State(st): S, Path(id): Path<String>) -> ApiResult<Json<downloads::CookieInfo>> {
+    ensure_known(&st, &id).await?;
+    Ok(Json(st.downloader.cookie_info(&id).await))
+}
+
+#[derive(Deserialize)]
+struct CookiesBody {
+    content: String,
+}
+
+async fn put_cookies(
+    State(st): S,
+    Path(id): Path<String>,
+    Json(b): Json<CookiesBody>,
+) -> ApiResult<Json<downloads::CookieInfo>> {
+    ensure_known(&st, &id).await?;
+    st.downloader
+        .set_cookies(&id, Some(&b.content))
+        .await
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(st.downloader.cookie_info(&id).await))
+}
+
+async fn delete_cookies(State(st): S, Path(id): Path<String>) -> ApiResult<Json<downloads::CookieInfo>> {
+    ensure_known(&st, &id).await?;
+    st.downloader
+        .set_cookies(&id, None)
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(st.downloader.cookie_info(&id).await))
 }

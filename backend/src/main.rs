@@ -1,6 +1,7 @@
 mod api;
 mod crawler;
 mod db;
+mod downloads;
 mod registry;
 mod script;
 #[cfg(test)]
@@ -105,6 +106,21 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    let downloader = Arc::new(downloads::Downloader::new(
+        db.clone(),
+        registry.clone(),
+        downloads::DownloaderConfig {
+            ytdlp: env_path("YTDLP_PATH", "yt-dlp"),
+            download_dir: std::env::var("DOWNLOAD_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| data_dir.join("downloads")),
+            cookies_dir: std::env::var("COOKIES_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| data_dir.join("cookies")),
+        },
+    ));
+    downloader.start();
+
     let thumb_cache = match std::env::var("THUMBNAIL_CACHE").as_deref() {
         Ok("0") | Ok("false") | Ok("off") => None,
         _ => Some(
@@ -119,6 +135,7 @@ async fn main() -> anyhow::Result<()> {
         registry,
         crawler,
         thumbs,
+        downloader,
     });
     let index = static_dir.join("index.html");
     let app = api::router(state)

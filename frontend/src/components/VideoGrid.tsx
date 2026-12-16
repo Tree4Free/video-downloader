@@ -49,13 +49,26 @@ function matchesView(v: Video, view: VideoView): boolean {
   }
 }
 
+const DOWNLOAD_BADGES = {
+  queued: { label: 'Queued', className: 'bg-emerald-600' },
+  downloading: { label: 'Downloading', className: 'bg-indigo-600' },
+  done: { label: 'Downloaded', className: 'bg-emerald-700' },
+  failed: { label: 'Download failed', className: 'bg-red-600' },
+} as const
+
 function StatusBadge({ video }: { video: Video }) {
-  if (video.status === 'scheduled')
+  if (video.status === 'scheduled') {
+    const badge = video.download_status ? DOWNLOAD_BADGES[video.download_status] : null
     return (
-      <span className="absolute top-1.5 right-1.5 flex items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-xs font-medium text-white shadow">
-        <DownloadIcon width={12} height={12} /> Scheduled
+      <span
+        className={`absolute top-1.5 right-1.5 flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-white shadow ${
+          badge?.className ?? 'bg-emerald-600'
+        }`}
+      >
+        <DownloadIcon width={12} height={12} /> {badge?.label ?? 'Scheduled'}
       </span>
     )
+  }
   if (video.status === 'dismissed')
     return (
       <span className="absolute top-1.5 right-1.5 flex items-center gap-1 rounded bg-zinc-800/90 px-1.5 py-0.5 text-xs font-medium text-white shadow">

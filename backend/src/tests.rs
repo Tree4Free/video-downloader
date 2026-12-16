@@ -525,6 +525,7 @@ async fn app_settings_round_trip() {
         &env.db,
         &db::AppSettings {
             video_section_size: 100,
+            ..Default::default()
         },
     )
     .await
@@ -543,19 +544,247 @@ async fn app_settings_round_trip() {
         .unwrap();
     assert_eq!(db::get_app_settings(&env.db).await.unwrap(), db::AppSettings::default());
 
-    assert!(
-        db::AppSettings {
-            video_section_size: 250
+    let with = |f: &dyn Fn(&mut db::AppSettings)| {
+        let mut s = db::AppSettings::default();
+        f(&mut s);
+        s.validate()
+    };
+    assert!(with(&|_| {}).is_ok());
+    assert!(with(&|s| s.video_section_size = 5).is_err());
+    assert!(with(&|s| s.video_section_size = 100_000).is_err());
+    assert!(with(&|s| s.download_concurrency = 0).is_err());
+    assert!(with(&|s| s.download_concurrency = 9).is_err());
+    assert!(with(&|s| s.download_max_attempts = 0).is_err());
+    assert!(with(&|s| s.download_output_template = " ".into()).is_err());
+    assert!(with(&|s| s.download_output_template = "/etc/%(id)s.%(ext)s".into()).is_err());
+    assert!(with(&|s| s.download_output_template = "{source}/../%(id)s.%(ext)s".into()).is_err());
+    assert!(with(&|s| s.download_output_template = "%(uploader)s/%(id)s.%(ext)s".into()).is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// download queue (with a fake yt-dlp)
+// ---------------------------------------------------------------------------
+
+/// A stand-in for yt-dlp: writes the file below `--paths` and prints the lines the
+/// worker parses. URLs containing `fail` fail, URLs containing `slow` take a while.
+const FAKE_YTDLP: &str = r#"#!/bin/sh
+dir=""; prev=""; url=""
+for a in "$@"; do
+  if [ "$prev" = "--paths" ]; then dir="$a"; fi
+  prev="$a"; url="$a"
+done
+echo "$@" >> "$dir/../args.log"
+case "$url" in
+  *fail*) echo "WARNING: [generic] Falling back on generic information extractor" >&2
+          echo "ERROR: Unsupported URL: $url" >&2; exit 1 ;;
+  *slow*) echo "VDPROG 10 1000 NA 5.0 99"; sleep 30 ;;
+esac
+echo "VDPROG 500 NA 1000 250.5 2"
+echo "VDPROG 1000 1000 NA 300 0"
+mkdir -p "$dir/src"
+printf 'video-bytes' > "$dir/src/$(basename "$url").mp4"
+echo "VDFILE $dir/src/$(basename "$url").mp4"
+"#;
+
+async fn downloader(env: &Env) -> (Arc<crate::downloads::Downloader>, PathBuf) {
+    let dir = env._dir.join("dl");
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("fake-yt-dlp");
+    std::fs::write(&exe, FAKE_YTDLP).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let d = Arc::new(crate::downloads::Downloader::new(
+        env.db.clone(),
+        env.registry.clone(),
+        crate::downloads::DownloaderConfig {
+            ytdlp: exe,
+            download_dir: dir.join("files"),
+            cookies_dir: dir.join("cookies"),
+        },
+    ));
+    (d, dir)
+}
+
+async fn insert_video(env: &Env, external_id: &str, url: &str) -> i64 {
+    let now = crate::timeutil::now_str();
+    sqlx::query(
+        "INSERT INTO videos (source_id, external_id, url, title, first_seen_at, last_seen_at)
+         VALUES ('html-listing', ?, ?, ?, ?, ?)",
+    )
+    .bind(external_id)
+    .bind(url)
+    .bind(format!("Video {external_id}"))
+    .bind(&now)
+    .bind(&now)
+    .execute(&env.db)
+    .await
+    .unwrap()
+    .last_insert_rowid()
+}
+
+/// Ticks the queue until no job is queued for now or running any more.
+async fn drain(d: &Arc<crate::downloads::Downloader>, env: &Env) {
+    for _ in 0..200 {
+        d.tick().await.unwrap();
+        let busy: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM downloads WHERE status = 'downloading' OR (status = 'queued' AND next_attempt_at IS NULL)",
+        )
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+        if busy == 0 {
+            return;
         }
-        .validate()
-        .is_ok()
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("download queue did not settle");
+}
+
+async fn job_of(env: &Env, video_id: i64) -> crate::downloads::DownloadItem {
+    let id: i64 = sqlx::query_scalar("SELECT id FROM downloads WHERE video_id = ?")
+        .bind(video_id)
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    crate::downloads::get(&env.db, id).await.unwrap().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn download_queue_downloads_scheduled_videos_and_retries_failures() {
+    let env = setup().await;
+    let (d, dir) = downloader(&env).await;
+    let ok = insert_video(&env, "ok", "http://site.test/videos/ok").await;
+    let bad = insert_video(&env, "bad", "http://site.test/videos/fail").await;
+    let unscheduled = insert_video(&env, "other", "http://site.test/videos/other").await;
+    db::set_app_settings(
+        &env.db,
+        &db::AppSettings {
+            download_concurrency: 2,
+            download_max_attempts: 2,
+            download_format: "bv*+ba/b".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    db::set_video_status(&env.db, &[("scheduled", &[ok, bad])])
+        .await
+        .unwrap();
+    d.set_cookies("html-listing", Some(".site.test	TRUE	/	FALSE	0	sid	secret"))
+        .await
+        .unwrap();
+    drain(&d, &env).await;
+
+    let done = job_of(&env, ok).await;
+    assert_eq!(done.status, "done", "{done:?}");
+    let file = done.file_path.clone().unwrap();
+    assert!(file.ends_with("files/src/ok.mp4"), "{file}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "video-bytes");
+    assert_eq!(done.total_bytes, Some(11), "size of the written file");
+    assert_eq!(done.attempts, 1);
+    assert!(done.log.contains("VDFILE"));
+
+    // first failure: back in the queue with a retry time and the yt-dlp error
+    let failed = job_of(&env, bad).await;
+    assert_eq!(failed.status, "queued");
+    assert_eq!(failed.attempts, 1);
+    assert!(failed.next_attempt_at.is_some());
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("Unsupported URL: http://site.test/videos/fail")
     );
-    assert!(db::AppSettings { video_section_size: 5 }.validate().is_err());
+
+    // the retry time is reached: second failure uses up the attempts
+    sqlx::query("UPDATE downloads SET next_attempt_at = '2000-01-01T00:00:00Z' WHERE id = ?")
+        .bind(failed.id)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    drain(&d, &env).await;
+    let failed = job_of(&env, bad).await;
+    assert_eq!((failed.status.as_str(), failed.attempts), ("failed", 2));
+
+    // only scheduled videos get jobs
+    let none: Option<i64> = sqlx::query_scalar("SELECT id FROM downloads WHERE video_id = ?")
+        .bind(unscheduled)
+        .fetch_optional(&env.db)
+        .await
+        .unwrap();
+    assert!(none.is_none());
+
+    // the job status shows up on the video
+    assert_eq!(
+        db::get_video(&env.db, ok)
+            .await
+            .unwrap()
+            .unwrap()
+            .download_status
+            .as_deref(),
+        Some("done")
+    );
+
+    // yt-dlp got the format, the source's cookies and the output template
+    let args = std::fs::read_to_string(dir.join("args.log")).unwrap();
+    assert!(args.contains("--format bv*+ba/b"), "{args}");
+    assert!(args.contains("--cookies"), "{args}");
     assert!(
-        db::AppSettings {
-            video_section_size: 100_000
-        }
-        .validate()
-        .is_err()
+        args.contains("--output html-listing/%(title).150B [%(id)s].%(ext)s"),
+        "{args}"
     );
+    let cookies = std::fs::read_to_string(dir.join("cookies/html-listing.txt")).unwrap();
+    assert!(cookies.starts_with("# Netscape HTTP Cookie File\n"));
+
+    // manual retry resets the attempts
+    assert!(crate::downloads::retry(&env.db, failed.id).await.unwrap());
+    let page = crate::downloads::list(&env.db, &Default::default()).await.unwrap();
+    assert_eq!((page.total, page.counts.queued, page.counts.done), (1, 1, 1));
+    assert_eq!(page.items[0].attempts, 0);
+
+    // unscheduling drops waiting jobs but keeps finished ones
+    db::set_video_status(&env.db, &[("new", &[ok, bad])]).await.unwrap();
+    d.tick().await.unwrap();
+    let c = crate::downloads::counts(&env.db).await.unwrap();
+    assert_eq!((c.queued, c.failed, c.done), (0, 0, 1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn download_can_be_cancelled_and_stops_when_unscheduled() {
+    let env = setup().await;
+    let (d, _dir) = downloader(&env).await;
+    let a = insert_video(&env, "slow-a", "http://site.test/videos/slow-a").await;
+    let b = insert_video(&env, "slow-b", "http://site.test/videos/slow-b").await;
+    db::set_video_status(&env.db, &[("scheduled", &[a, b])]).await.unwrap();
+
+    // concurrency 1: one job runs, the other waits
+    d.tick().await.unwrap();
+    let (ja, jb) = (job_of(&env, a).await, job_of(&env, b).await);
+    assert_eq!((ja.status.as_str(), jb.status.as_str()), ("downloading", "queued"));
+
+    // cancelling a queued job takes it out of the queue for good
+    assert!(d.cancel(jb.id).await.unwrap());
+    let jb = job_of(&env, b).await;
+    assert_eq!((jb.status.as_str(), jb.error.as_deref()), ("failed", Some("cancelled")));
+
+    // unscheduling the running video kills yt-dlp; the job is dropped afterwards
+    db::set_video_status(&env.db, &[("new", &[a])]).await.unwrap();
+    d.tick().await.unwrap();
+    for _ in 0..100 {
+        if job_of(&env, a).await.status != "downloading" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let ja = job_of(&env, a).await;
+    assert_eq!(ja.status, "failed");
+    assert_eq!(ja.error.as_deref(), Some("video is no longer scheduled for download"));
+    d.tick().await.unwrap();
+    let gone: Option<i64> = sqlx::query_scalar("SELECT id FROM downloads WHERE video_id = ?")
+        .bind(a)
+        .fetch_optional(&env.db)
+        .await
+        .unwrap();
+    assert!(gone.is_none());
 }
