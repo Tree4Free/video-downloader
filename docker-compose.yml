@@ -5,5 +5,6 @@ services:
       - "8080:8080"
     volumes:
       - ./data:/data   # SQLite database + sources/ (drop new source folders in here)
-      - ./downloads:/downloads   # downloaded videos (must be writable by uid 1000, see README)
+      - ./downloads:/downloads   # downloaded videos (must be writable by the container user, see README)
+    # user: "568:568"   # run as another uid:gid; ./data and ./downloads must belong to it (see README)
     restart: unless-stopped
