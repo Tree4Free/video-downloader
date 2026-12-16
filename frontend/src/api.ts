@@ -79,6 +79,8 @@ export interface Video {
   last_seen_at: string
   status: VideoStatus
   status_changed_at: string | null
+  /** state of the video's download job, null without one */
+  download_status: DownloadStatus | null
 }
 
 export type VideoStatus = 'new' | 'scheduled' | 'dismissed'
@@ -132,11 +134,91 @@ export interface DryRunResult {
 export interface AppSettings {
   /** the video list starts a new section after this many videos */
   video_section_size: number
+  /** download scheduled videos with yt-dlp in the background */
+  downloads_enabled: boolean
+  /** downloads running at the same time */
+  download_concurrency: number
+  /** a failed download is retried until it failed this many times */
+  download_max_attempts: number
+  /** yt-dlp format selector, empty = best quality (yt-dlp's default) */
+  download_format: string
+  /** yt-dlp output template relative to the download directory, `{source}` = source id */
+  download_output_template: string
+  /** extra yt-dlp arguments, separated by whitespace */
+  download_extra_args: string
 }
 
 export const SECTION_SIZE_MIN = 10
 export const SECTION_SIZE_MAX = 5000
-export const DEFAULT_APP_SETTINGS: AppSettings = { video_section_size: 250 }
+export const CONCURRENCY_MAX = 8
+export const MAX_ATTEMPTS_MAX = 20
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  video_section_size: 250,
+  downloads_enabled: true,
+  download_concurrency: 1,
+  download_max_attempts: 3,
+  download_format: '',
+  download_output_template: '{source}/%(title).150B [%(id)s].%(ext)s',
+  download_extra_args: '',
+}
+
+export type DownloadStatus = 'queued' | 'downloading' | 'done' | 'failed'
+export type DownloadFilter = 'active' | 'failed' | 'done' | 'all'
+
+export interface Download {
+  id: number
+  video_id: number
+  status: DownloadStatus
+  attempts: number
+  next_attempt_at: string | null
+  downloaded_bytes: number | null
+  total_bytes: number | null
+  /** bytes per second */
+  speed: number | null
+  eta_seconds: number | null
+  file_path: string | null
+  error: string | null
+  /** only filled when a single download is requested */
+  log: string
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  updated_at: string
+  source_id: string
+  title: string
+  url: string
+  thumbnail_url: string | null
+  duration_seconds: number | null
+  published_at: string | null
+}
+
+export interface DownloadCounts {
+  queued: number
+  downloading: number
+  done: number
+  failed: number
+}
+
+export interface DownloadPage {
+  items: Download[]
+  total: number
+  limit: number
+  offset: number
+  counts: DownloadCounts
+}
+
+export interface DownloadTool {
+  path: string
+  version: string | null
+  error: string | null
+  download_dir: string
+}
+
+export interface CookieInfo {
+  exists: boolean
+  size: number
+  updated_at: string | null
+}
 
 /** The backend accepts at most this many ids per status request. */
 const STATUS_CHUNK = 10_000
@@ -242,6 +324,18 @@ export const api = {
   saveAppSettings: (settings: Partial<AppSettings>) => request<AppSettings>('PUT', '/api/settings', settings),
   setIgnored: (id: number, ignored: boolean, reason?: string) =>
     request<Video>('PATCH', `/api/videos/${id}`, { ignored, reason }),
+  downloads: (status: DownloadFilter, limit = 100, offset = 0) =>
+    request<DownloadPage>('GET', `/api/downloads?status=${status}&limit=${limit}&offset=${offset}`),
+  download: (id: number) => request<Download>('GET', `/api/downloads/${id}`),
+  retryDownload: (id: number) => request<Download>('POST', `/api/downloads/${id}/retry`),
+  retryFailedDownloads: () => request<{ queued: number }>('POST', '/api/downloads/retry-failed'),
+  cancelDownload: (id: number) => request<{ cancelled: boolean }>('POST', `/api/downloads/${id}/cancel`),
+  downloadTool: () => request<DownloadTool>('GET', '/api/downloads/tool'),
+  updateDownloadTool: () => request<{ output: string; tool: DownloadTool }>('POST', '/api/downloads/tool/update'),
+  cookies: (id: string) => request<CookieInfo>('GET', `/api/sources/${enc(id)}/cookies`),
+  saveCookies: (id: string, content: string) =>
+    request<CookieInfo>('PUT', `/api/sources/${enc(id)}/cookies`, { content }),
+  deleteCookies: (id: string) => request<CookieInfo>('DELETE', `/api/sources/${enc(id)}/cookies`),
   runs: (source?: string, limit = 25) =>
     request<Run[]>('GET', `/api/runs?limit=${limit}${source ? `&source=${enc(source)}` : ''}`),
   run: (id: number) => request<Run>('GET', `/api/runs/${id}`),

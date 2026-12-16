@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, DEFAULT_APP_SETTINGS, type AppSettings, type Source } from './api'
+import { api, DEFAULT_APP_SETTINGS, type AppSettings, type DownloadCounts, type Source } from './api'
 
 interface ToastAction {
   label: string
@@ -24,6 +24,9 @@ interface AppState {
   /** global settings (defaults until loaded) */
   appSettings: AppSettings
   setAppSettings: (s: AppSettings) => void
+  /** number of download jobs per state (null until loaded) */
+  downloadCounts: DownloadCounts | null
+  refreshDownloadCounts: () => Promise<void>
 }
 
 const Ctx = createContext<AppState | null>(null)
@@ -34,6 +37,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const [catalogVersion, setCatalogVersion] = useState(0)
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS)
+  const [downloadCounts, setDownloadCounts] = useState<DownloadCounts | null>(null)
   const prevActive = useRef<Set<string>>(new Set())
   const nextId = useRef(1)
 
@@ -66,6 +70,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const refreshDownloadCounts = useCallback(async () => {
+    try {
+      setDownloadCounts((await api.downloads('active', 1)).counts)
+    } catch (e) {
+      console.error(e)
+    }
+  }, [])
+
+  const downloading = (downloadCounts?.downloading ?? 0) + (downloadCounts?.queued ?? 0) > 0
+  useEffect(() => {
+    void refreshDownloadCounts()
+    const t = setInterval(() => void refreshDownloadCounts(), downloading ? 3000 : 10000)
+    return () => clearInterval(t)
+  }, [refreshDownloadCounts, downloading])
+
   useEffect(() => {
     api.appSettings().then(setAppSettings, (e) => console.error(e))
   }, [])
@@ -78,8 +97,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [refreshSources, anyActive])
 
   const value = useMemo(
-    () => ({ sources, sourcesLoaded, refreshSources, toast, catalogVersion, bumpCatalog, appSettings, setAppSettings }),
-    [sources, sourcesLoaded, refreshSources, toast, catalogVersion, bumpCatalog, appSettings],
+    () => ({
+      sources,
+      sourcesLoaded,
+      refreshSources,
+      toast,
+      catalogVersion,
+      bumpCatalog,
+      appSettings,
+      setAppSettings,
+      downloadCounts,
+      refreshDownloadCounts,
+    }),
+    [
+      sources,
+      sourcesLoaded,
+      refreshSources,
+      toast,
+      catalogVersion,
+      bumpCatalog,
+      appSettings,
+      downloadCounts,
+      refreshDownloadCounts,
+    ],
   )
 
   return (

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom'
-import { api, type DryRunResult, type FormSchema, type Json, type SourceDetail } from '../api'
+import { api, type CookieInfo, type DryRunResult, type FormSchema, type Json, type SourceDetail } from '../api'
 import { CodeEditor } from '../components/CodeEditor'
 import { ExternalIcon, PlayIcon, RefreshIcon, SourceIcon, Spinner, StopIcon } from '../components/Icons'
 import { RunList } from '../components/RunList'
@@ -211,6 +211,8 @@ function ConfigureTab({ source, reload }: { source: SourceDetail; reload: () => 
           </div>
         </section>
 
+        <CookiesCard sourceId={source.id} />
+
         <section className="card flex flex-col gap-3 p-4 sm:p-5">
           <div>
             <h2 className="font-semibold">Script state</h2>
@@ -272,6 +274,95 @@ function ConfigureTab({ source, reload }: { source: SourceDetail; reload: () => 
         </section>
       </div>
     </div>
+  )
+}
+
+function CookiesCard({ sourceId }: { sourceId: string }) {
+  const { toast } = useApp()
+  const [info, setInfo] = useState<CookieInfo | null>(null)
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    api.cookies(sourceId).then(setInfo, (e) => toast(errorMessage(e), 'error'))
+  }, [sourceId, toast])
+
+  const run = async (fn: () => Promise<CookieInfo>, msg: string) => {
+    setBusy(true)
+    try {
+      setInfo(await fn())
+      setText('')
+      toast(msg, 'success')
+    } catch (e) {
+      toast(errorMessage(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="card flex flex-col gap-3 p-4 sm:p-5">
+      <div>
+        <h2 className="font-semibold">Download login</h2>
+        <p className="text-sm text-zinc-500">
+          Some sites only offer HD to logged-in users. Export the site's cookies from a logged-in browser in the{' '}
+          <code>cookies.txt</code> (Netscape) format, e.g. with a "Get cookies.txt" browser extension, and paste or upload
+          them here. yt-dlp then downloads this source's videos with that login.
+        </p>
+      </div>
+      <div className="text-sm">
+        {info === null ? (
+          <span className="text-zinc-500">Loading…</span>
+        ) : info.exists ? (
+          <span className="text-emerald-700 dark:text-emerald-400">
+            Cookies stored ({info.size.toLocaleString()} bytes, updated {relativeTime(info.updated_at)})
+          </span>
+        ) : (
+          <span className="text-zinc-500">No cookies stored: downloads run without a login.</span>
+        )}
+      </div>
+      <textarea
+        className="field min-h-24 font-mono text-xs"
+        placeholder={'# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tTRUE\t1767225600\tsession\t…'}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        spellCheck={false}
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          className="btn btn-primary"
+          disabled={busy || !text.trim()}
+          onClick={() => run(() => api.saveCookies(sourceId, text), 'Cookies saved')}
+        >
+          {busy && <Spinner />} Save cookies
+        </button>
+        <label className="btn cursor-pointer">
+          Upload cookies.txt
+          <input
+            type="file"
+            accept=".txt,text/plain"
+            className="hidden"
+            onChange={async (e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (file) await run(async () => api.saveCookies(sourceId, await file.text()), 'Cookies saved')
+            }}
+          />
+        </label>
+        {info?.exists && (
+          <button
+            className="btn btn-danger"
+            disabled={busy}
+            onClick={() =>
+              confirm('Delete the stored cookies of this source?') &&
+              run(() => api.deleteCookies(sourceId), 'Cookies deleted')
+            }
+          >
+            Delete cookies
+          </button>
+        )}
+      </div>
+    </section>
   )
 }
 

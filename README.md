@@ -7,6 +7,7 @@ React UI.
 
 * **Backend:** Rust (axum, sqlx/SQLite, Rune)
 * **Frontend:** React + Tailwind CSS, configuration forms generated with JSON Forms
+* **Downloader:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) standalone binary (bundles its own Python)
 * **Deployment:** single Docker image
 
 ## Features
@@ -29,6 +30,15 @@ React UI.
   as not intended for download, or schedules the videos selected in it for download and hides
   the rest. A checkbox extends either action to all previous sections. The **Hidden** tab is
   split into one section per upload day instead (when sorted by upload date).
+* **Downloads:** every video scheduled for download is downloaded in the background with
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp), in the best available quality by default (HD over SD).
+  The **Downloads** page shows the queue with progress, failed downloads with yt-dlp's output, and
+  finished files. Failed downloads are retried automatically (after 1, 4, 16, then every 60 minutes,
+  up to a configurable number of attempts) and can be retried or cancelled by hand. Taking a video
+  out of the download queue also stops its download. Parallel downloads, the file name template,
+  the format selector and extra yt-dlp arguments are set under **Settings**, where yt-dlp can also be
+  updated. Sites that only serve HD to logged-in users: store a `cookies.txt` export of a logged-in
+  browser on the source's **Configure** page.
 * Thumbnails are proxied through the backend (`/api/videos/{id}/thumbnail`) with the source's
   user agent and a `Referer`, and cached on disk, so the browser never contacts the sources.
 
@@ -50,8 +60,17 @@ the example sources are copied into `data/sources`.
 | `EXAMPLE_SOURCES_DIR` | `/app/example-sources` | copied into an empty sources dir |
 | `STATIC_DIR` | `/app/static` | built frontend |
 | `BIND` | `0.0.0.0:8080` | |
+| `DOWNLOAD_DIR` | `/data/downloads` | where downloaded videos are written |
+| `COOKIES_DIR` | `$DATA_DIR/cookies` | per-source `cookies.txt` files used for downloads |
+| `YTDLP_PATH` | `/app/bin/yt-dlp` | yt-dlp executable (`yt-dlp` from `PATH` outside Docker) |
 | `THUMBNAIL_CACHE` | `true` | cache proxied thumbnails on disk (`false` = always fetch from the source) |
 | `THUMBNAIL_CACHE_DIR` | `$DATA_DIR/thumbnails` | |
+
+To keep downloads outside the data volume, mount a folder and point `DOWNLOAD_DIR` at it, e.g.
+`- ./videos:/videos` plus `DOWNLOAD_DIR=/videos`. The image pins a yt-dlp release (build argument
+`YTDLP_VERSION`, verified against the release's `SHA2-256SUMS`) for `amd64` and `arm64`. ffmpeg is
+not included: sites that serve a single file per quality (like KVS / ktplayer sites) don't need it,
+but sites with separate video and audio streams fall back to the best single-file format.
 
 Prebuilt images are published by GitHub Actions to
 `ghcr.io/<owner>/video-downloader` (`latest` = default branch, plus branch, `sha-…` and

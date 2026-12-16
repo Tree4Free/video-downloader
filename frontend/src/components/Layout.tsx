@@ -2,7 +2,18 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { useApp } from '../state'
 import { compactNumber } from '../format'
-import { CloseIcon, CodeIcon, DownloadIcon, EyeOffIcon, GridIcon, MenuIcon, SettingsIcon, SourceIcon, Spinner } from './Icons'
+import {
+  CloseIcon,
+  CodeIcon,
+  DownloadIcon,
+  EyeOffIcon,
+  GridIcon,
+  InboxIcon,
+  MenuIcon,
+  SettingsIcon,
+  SourceIcon,
+  Spinner,
+} from './Icons'
 
 function navClass({ isActive }: { isActive: boolean }) {
   return `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${
@@ -26,13 +37,28 @@ function ViewLink({ view, icon, label, count }: { view: string; icon: ReactNode;
 }
 
 function Sidebar() {
-  const { sources, sourcesLoaded } = useApp()
+  const { sources, sourcesLoaded, downloadCounts } = useApp()
+  const dc = downloadCounts
   const sum = (f: (s: (typeof sources)[number]) => number) => sources.reduce((n, s) => n + f(s), 0)
   return (
     <nav className="flex h-full flex-col gap-1 overflow-y-auto p-3">
       <ViewLink view="review" icon={<GridIcon />} label="To review" count={sum((s) => s.stats.new)} />
       <ViewLink view="scheduled" icon={<DownloadIcon />} label="Download queue" count={sum((s) => s.stats.scheduled)} />
       <ViewLink view="dismissed" icon={<EyeOffIcon />} label="Hidden" count={sum((s) => s.stats.dismissed)} />
+      <NavLink to="/downloads" end className={navClass}>
+        {dc && dc.downloading > 0 ? <Spinner className="text-indigo-500" /> : <InboxIcon />}
+        <span className="flex-1">Downloads</span>
+        {dc && dc.failed > 0 && (
+          <span className="badge bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" title={`${dc.failed} failed`}>
+            {compactNumber(dc.failed)}
+          </span>
+        )}
+        {dc && dc.queued + dc.downloading > 0 && (
+          <span className="text-xs text-zinc-500" title={`${dc.downloading} running, ${dc.queued} waiting`}>
+            {compactNumber(dc.queued + dc.downloading)}
+          </span>
+        )}
+      </NavLink>
       <NavLink to="/sources" end className={navClass}>
         <CodeIcon />
         <span className="flex-1">Manage sources</span>
