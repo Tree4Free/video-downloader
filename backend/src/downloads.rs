@@ -406,6 +406,8 @@ pub struct ToolInfo {
     pub version: Option<String>,
     pub error: Option<String>,
     pub download_dir: String,
+    /// why the download directory can't be used, `null` if it is writable
+    pub download_dir_error: Option<String>,
 }
 
 impl Downloader {
@@ -575,11 +577,7 @@ impl Downloader {
             .await?
             .ok_or_else(|| anyhow::anyhow!("video vanished"))?;
         let mut log = LogBuffer::default();
-        if let Err(e) = tokio::fs::create_dir_all(&self.cfg.download_dir).await {
-            let error = format!(
-                "cannot create download directory {}: {e}",
-                self.cfg.download_dir.display()
-            );
+        if let Err(error) = check_writable(&self.cfg.download_dir).await {
             let outcome = Outcome::Failed { error, final_: false };
             return Ok(finish(&self.db, id, attempt, max_attempts, outcome, "").await?);
         }
@@ -707,6 +705,7 @@ impl Downloader {
             version,
             error,
             download_dir: self.cfg.download_dir.display().to_string(),
+            download_dir_error: check_writable(&self.cfg.download_dir).await.err(),
         }
     }
 
@@ -755,6 +754,30 @@ impl Downloader {
             }
         }
     }
+}
+
+/// Creates the download directory if needed and checks that files can be written to it
+/// (a host bind mount must be writable by the user the server runs as).
+async fn check_writable(dir: &Path) -> Result<(), String> {
+    let hint = || {
+        #[cfg(unix)]
+        {
+            // SAFETY: getuid/getgid cannot fail
+            let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+            format!(" (the server runs as uid {uid}, gid {gid}; e.g. `chown {uid}:{gid}` the folder on the host)")
+        }
+        #[cfg(not(unix))]
+        String::new()
+    };
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| format!("cannot create download folder {}: {e}{}", dir.display(), hint()))?;
+    let probe = dir.join(format!(".write-test-{}", std::process::id()));
+    tokio::fs::write(&probe, b"")
+        .await
+        .map_err(|e| format!("download folder {} is not writable: {e}{}", dir.display(), hint()))?;
+    let _ = tokio::fs::remove_file(&probe).await;
+    Ok(())
 }
 
 /// Kills a child started in its own process group, including its descendants.
@@ -901,6 +924,21 @@ mod unit_tests {
         assert!(validate_cookies("#HttpOnly_.example.com\tTRUE\t/\tTRUE\t0\tsid\tabc").is_ok());
         assert!(validate_cookies("# only a comment\n").is_err());
         assert!(validate_cookies("sid=abc; other=1").is_err());
+    }
+
+    #[tokio::test]
+    async fn checks_that_the_download_folder_is_writable() {
+        let dir = std::env::temp_dir().join(format!("vd-writable-{}", std::process::id()));
+        let nested = dir.join("a/b");
+        assert!(check_writable(&nested).await.is_ok(), "created on demand");
+        assert_eq!(std::fs::read_dir(&nested).unwrap().count(), 0, "probe file removed");
+        // a regular file in the way can't be used as a folder
+        let file = dir.join("file");
+        std::fs::write(&file, "x").unwrap();
+        let err = check_writable(&file.join("sub")).await.unwrap_err();
+        assert!(err.contains("cannot create download folder"), "{err}");
+        assert!(err.contains("uid"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

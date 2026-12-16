@@ -212,6 +212,8 @@ export interface DownloadTool {
   version: string | null
   error: string | null
   download_dir: string
+  /** why the download folder can't be used, null if it is writable */
+  download_dir_error: string | null
 }
 
 export interface CookieInfo {

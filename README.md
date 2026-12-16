@@ -60,14 +60,31 @@ the example sources are copied into `data/sources`.
 | `EXAMPLE_SOURCES_DIR` | `/app/example-sources` | copied into an empty sources dir |
 | `STATIC_DIR` | `/app/static` | built frontend |
 | `BIND` | `0.0.0.0:8080` | |
-| `DOWNLOAD_DIR` | `/data/downloads` | where downloaded videos are written |
+| `DOWNLOAD_DIR` | `/downloads` | where downloaded videos are written (its own volume) |
 | `COOKIES_DIR` | `$DATA_DIR/cookies` | per-source `cookies.txt` files used for downloads |
 | `YTDLP_PATH` | `/app/bin/yt-dlp` | yt-dlp executable (`yt-dlp` from `PATH` outside Docker) |
 | `THUMBNAIL_CACHE` | `true` | cache proxied thumbnails on disk (`false` = always fetch from the source) |
 | `THUMBNAIL_CACHE_DIR` | `$DATA_DIR/thumbnails` | |
 
-To keep downloads outside the data volume, mount a folder and point `DOWNLOAD_DIR` at it, e.g.
-`- ./videos:/videos` plus `DOWNLOAD_DIR=/videos`. The image pins a yt-dlp release (build argument
+### Download folder
+
+Downloaded videos go to `/downloads`, a volume of its own, so they can live on a different disk
+or share than the database. `docker-compose.yml` bind mounts `./downloads` there; point it at any
+host folder, e.g. `- /mnt/media/videos:/downloads`. Files are organized by the file name template
+under **Settings** (default `<source id>/<title> [<id>].<ext>`).
+
+The server runs as uid `1000` inside the container, so the host folder must be writable by that
+user. Create it before the first start (Docker would otherwise create it owned by root) and hand it
+over, e.g. `mkdir -p downloads && sudo chown 1000 downloads`. Alternatively run the container as
+your own user with e.g. `user: "1001:1001"` in the compose file (your ids from `id -u` and
+`id -g`); the `./data` folder then needs to be owned by that user as well. If the folder isn't
+writable, **Settings** shows an error and downloads fail with a message saying so. A different
+path inside the container can be set with `DOWNLOAD_DIR`.
+
+Upgrading from a version before the separate volume: earlier downloads stay in
+`./data/downloads`; move them to the new folder if you want them in one place.
+
+The image pins a yt-dlp release (build argument
 `YTDLP_VERSION`, verified against the release's `SHA2-256SUMS`) for `amd64` and `arm64`. ffmpeg is
 not included: sites that serve a single file per quality (like KVS / ktplayer sites) don't need it,
 but sites with separate video and audio streams fall back to the best single-file format.

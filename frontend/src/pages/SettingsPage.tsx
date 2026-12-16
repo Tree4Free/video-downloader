@@ -79,7 +79,12 @@ function ToolCard() {
           <dt className="text-zinc-500">Executable</dt>
           <dd className="font-mono text-xs break-all">{tool.path}</dd>
           <dt className="text-zinc-500">Download folder</dt>
-          <dd className="font-mono text-xs break-all">{tool.download_dir}</dd>
+          <dd className="font-mono text-xs break-all">
+            {tool.download_dir}
+            {tool.download_dir_error && (
+              <div className="mt-1 font-sans break-words text-red-600 dark:text-red-400">{tool.download_dir_error}</div>
+            )}
+          </dd>
           {tool.error && (
             <>
               <dt className="text-zinc-500">Error</dt>
