@@ -15,6 +15,9 @@
 //!   wrapped in `Ok(..)`). Called once per page.
 //! * optionally `pub fn should_ignore(video, ctx)` -> `false`/`None` to keep,
 //!   `true` or a reason string to ignore the video.
+//! * optionally `pub fn recommend(video, ctx)` -> `false`/`None` for no
+//!   recommendation, `true`, a group key string or `#{ group, reason }` to
+//!   recommend the video (shown in a separate, grouped section of the list).
 
 pub mod convert;
 pub mod host;
@@ -162,6 +165,7 @@ pub struct SourceMeta {
     pub ui_schema: Option<Json>,
     pub default_config: Json,
     pub has_filter: bool,
+    pub has_recommend: bool,
 }
 
 fn str_field(j: &Json, key: &str) -> Option<String> {
@@ -211,6 +215,7 @@ pub fn load_script(engine: &Engine, id: &str, dir: &Path, script: &Path) -> Resu
         return Err("script does not export `pub fn fetch(ctx)`".into());
     }
     let has_filter = vm.has_function("should_ignore");
+    let has_recommend = vm.has_function("recommend");
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let host_ctx = host::HostCtx::new(id, dir, None, cancel).map_err(|e| e.to_string())?;
     let (meta_json, _) = host::with_installed(host_ctx, || {
@@ -255,6 +260,7 @@ pub fn load_script(engine: &Engine, id: &str, dir: &Path, script: &Path) -> Resu
         ui_schema,
         default_config,
         has_filter,
+        has_recommend,
     };
     Ok(LoadedScript { compiled, meta })
 }

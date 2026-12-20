@@ -77,6 +77,12 @@
       "title": "Duration selector",
       "default": ""
     },
+    "author_selector": {
+      "type": "string",
+      "title": "Uploader selector",
+      "description": "Element with the uploader's name (optional)",
+      "default": ""
+    },
     "id_regex": {
       "type": "string",
       "title": "ID regex",
@@ -96,6 +102,34 @@
       "title": "Ignore videos shorter than (seconds)",
       "minimum": 0,
       "default": 0
+    },
+    "recommend_title_regexes": {
+      "type": "array",
+      "title": "Recommend videos whose title matches",
+      "description": "Regular expressions, case-insensitive (e.g. \\bpart \\d+\\b). Recommended videos are shown in a separate section above the list.",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "recommend_group_by": {
+      "type": "string",
+      "title": "Group recommended videos by",
+      "oneOf": [
+        {
+          "const": "none",
+          "title": "Nothing"
+        },
+        {
+          "const": "uploader",
+          "title": "Uploader"
+        },
+        {
+          "const": "pattern",
+          "title": "Matching pattern"
+        }
+      ],
+      "default": "uploader"
     }
   }
 }

@@ -9,6 +9,8 @@
     "include_nsfw": { "type": "boolean", "title": "Include NSFW videos", "default": false },
     "skip_live": { "type": "boolean", "title": "Ignore live streams", "default": true },
     "exclude_keywords": { "type": "array", "title": "Ignore videos whose title contains", "items": { "type": "string" }, "default": [] },
-    "min_duration_seconds": { "type": "integer", "title": "Ignore videos shorter than (seconds)", "minimum": 0, "default": 0 }
+    "min_duration_seconds": { "type": "integer", "title": "Ignore videos shorter than (seconds)", "minimum": 0, "default": 0 },
+    "recommend_title_regexes": { "type": "array", "title": "Recommend videos whose title matches", "description": "Regular expressions, case-insensitive (e.g. \\bpart \\d+\\b). Recommended videos are shown in a separate section above the list.", "items": { "type": "string" }, "default": [] },
+    "recommend_group_by": { "type": "string", "title": "Group recommended videos by", "oneOf": [{ "const": "none", "title": "Nothing" }, { "const": "uploader", "title": "Uploader" }, { "const": "pattern", "title": "Matching pattern" }], "default": "uploader" }
   }
 }

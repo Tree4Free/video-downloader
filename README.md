@@ -25,6 +25,13 @@ React UI.
   **Download queue**, all other videos you have looked at are **hidden** (videos further down
   that were never loaded are left alone). Hidden videos can be listed and restored at any time,
   and every bulk action can be undone. Hidden/scheduled videos still count as known for crawls.
+* **Recommendations:** a source can recommend videos (e.g. by matching their title against regular
+  expressions) with an optional group key such as the uploader. In **To review**, recommended videos
+  are listed in a separate, collapsible section above all other videos, one group per key, and each
+  group has its own footer to hide all of its videos or schedule the selected ones and hide the rest.
+  The example sources offer this as configuration (**Recommend videos whose title matches**, grouped by
+  uploader, by matching pattern or not at all); after changing the rules, **Re-apply recommendations**
+  on the source's **Configure** page updates the whole catalog.
 * Sectioned video list: after every N videos (default 250, configurable under **Settings**) the
   list starts a new section. Each section ends with a footer that either hides all of its videos
   as not intended for download, or schedules the videos selected in it for download and hides
