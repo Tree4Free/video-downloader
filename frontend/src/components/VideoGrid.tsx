@@ -569,7 +569,8 @@ export function VideoGrid({ source }: { source?: string }) {
   const n = selectedIds.length
 
   // Hidden (sorted by upload date) is split into one section per upload day; every other
-  // list into sections of `sectionSize` videos. Each section ends with a footer.
+  // list into sections of `sectionSize` videos. Each section ends with a footer, including the
+  // last one once it is fully loaded, even if it holds fewer than `sectionSize` videos.
   const byDay = view === 'dismissed' && (sort === 'published' || sort === 'oldest')
   const sections = useMemo((): Section[] => {
     const out: Section[] = []
@@ -612,8 +613,6 @@ export function VideoGrid({ source }: { source?: string }) {
     }
     return out
   }, [items, byDay, sectionSize, hasMore, total])
-  // a single short list needs no footer
-  const showFooters = byDay || total > sectionSize
 
   const scopeLabels = (index: number) =>
     byDay
@@ -748,7 +747,7 @@ export function VideoGrid({ source }: { source?: string }) {
                   />
                 ))}
               </div>
-              {section.complete && showFooters && (
+              {section.complete && (
                 <SectionFooter
                   index={i}
                   section={section}

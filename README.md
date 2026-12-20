@@ -28,7 +28,8 @@ React UI.
 * Sectioned video list: after every N videos (default 250, configurable under **Settings**) the
   list starts a new section. Each section ends with a footer that either hides all of its videos
   as not intended for download, or schedules the videos selected in it for download and hides
-  the rest. A checkbox extends either action to all previous sections. The **Hidden** tab is
+  the rest. The last section gets its footer too, even when it holds fewer than N videos
+  (including a list shorter than one section). A checkbox extends either action to all previous sections. The **Hidden** tab is
   split into one section per upload day instead (when sorted by upload date).
 * **Downloads:** every video scheduled for download is downloaded in the background with
   [yt-dlp](https://github.com/yt-dlp/yt-dlp), in the best available quality by default (HD over SD).
