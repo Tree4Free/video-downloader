@@ -25,6 +25,10 @@ React UI.
   **Download queue**, all other videos you have looked at are **hidden** (videos further down
   that were never loaded are left alone). Hidden videos can be listed and restored at any time,
   and every bulk action can be undone. Hidden/scheduled videos still count as known for crawls.
+* **Watch later:** mark a video (clock button on its card, or **Watch later** in Select mode) to keep
+  it for later: it is neither downloaded nor hidden, leaves the review list and is listed under
+  **Watch later**. "Schedule N, hide M others" and a section footer's **Hide all** leave these
+  videos alone (except in the Watch later list itself). They still count as known for crawls.
 * Sectioned video list: after every N videos (default 250, configurable under **Settings**) the
   list starts a new section. Each section ends with a footer that either hides all of its videos
   as not intended for download, or schedules the videos selected in it for download and hides

@@ -616,6 +616,7 @@ export function SourcePage() {
             </p>
             <p className="mt-1 text-xs text-zinc-500">
               {compactNumber(stats.new)} to review · {compactNumber(stats.scheduled)} scheduled ·{' '}
+              {compactNumber(stats.later)} watch later ·{' '}
               {compactNumber(stats.dismissed)} hidden · {compactNumber(stats.ignored)} ignored · last run{' '}
               {relativeTime(live?.last_run_at ?? source.last_run_at)}
             </p>

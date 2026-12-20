@@ -263,6 +263,8 @@ pub struct SourceStats {
     /// not ignored and not reviewed yet
     pub new: i64,
     pub scheduled: i64,
+    /// kept for later: neither downloaded nor hidden
+    pub later: i64,
     pub dismissed: i64,
     pub newest_published_at: Option<String>,
     pub oldest_published_at: Option<String>,
@@ -274,6 +276,7 @@ pub async fn source_stats(db: &Db) -> sqlx::Result<Vec<SourceStats>> {
         "SELECT source_id, COUNT(*) AS total, COALESCE(SUM(ignored), 0) AS ignored,
                 COALESCE(SUM(ignored = 0 AND status = 'new'), 0) AS new,
                 COALESCE(SUM(status = 'scheduled'), 0) AS scheduled,
+                COALESCE(SUM(status = 'later'), 0) AS later,
                 COALESCE(SUM(status = 'dismissed'), 0) AS dismissed,
                 MAX(published_at) AS newest_published_at, MIN(published_at) AS oldest_published_at,
                 MAX(first_seen_at) AS last_cataloged_at
@@ -288,6 +291,7 @@ pub async fn source_stats_one(db: &Db, id: &str) -> sqlx::Result<SourceStats> {
         "SELECT source_id, COUNT(*) AS total, COALESCE(SUM(ignored), 0) AS ignored,
                 COALESCE(SUM(ignored = 0 AND status = 'new'), 0) AS new,
                 COALESCE(SUM(status = 'scheduled'), 0) AS scheduled,
+                COALESCE(SUM(status = 'later'), 0) AS later,
                 COALESCE(SUM(status = 'dismissed'), 0) AS dismissed,
                 MAX(published_at) AS newest_published_at, MIN(published_at) AS oldest_published_at,
                 MAX(first_seen_at) AS last_cataloged_at
@@ -531,7 +535,7 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
 pub struct VideoQuery {
     pub source: Option<String>,
     pub q: Option<String>,
-    /// review (default: new & not ignored) | scheduled | dismissed | ignored | visible (not ignored) | all
+    /// review (default: new & not ignored) | scheduled | later | dismissed | ignored | visible (not ignored) | all
     pub view: Option<String>,
     /// published (default) | oldest | cataloged | changed | title
     pub sort: Option<String>,
@@ -559,6 +563,7 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
         Some("visible") => where_.push("ignored = 0"),
         Some("ignored") => where_.push("ignored = 1"),
         Some("scheduled") => where_.push("status = 'scheduled'"),
+        Some("later") => where_.push("status = 'later'"),
         Some("dismissed") => where_.push("status = 'dismissed'"),
         _ => where_.push("ignored = 0 AND status = 'new'"),
     }
@@ -638,7 +643,9 @@ pub async fn set_video_ignored(
     Ok(())
 }
 
-pub const VIDEO_STATUSES: &[&str] = &["new", "scheduled", "dismissed"];
+/// Review statuses: `new` (to review), `scheduled` (download), `later` (kept for later: neither
+/// downloaded nor hidden) and `dismissed` (hidden). Only `scheduled` videos are downloaded.
+pub const VIDEO_STATUSES: &[&str] = &["new", "scheduled", "later", "dismissed"];
 
 /// Set the review status of many videos at once (one transaction).
 /// `changes` maps a status to the ids that get it. Returns the number of updated rows.

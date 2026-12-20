@@ -5,6 +5,7 @@ import { dateTime, dayKey, dayLabel, formatDuration, relativeTime } from '../for
 import { errorMessage, useApp } from '../state'
 import {
   CheckIcon,
+  ClockIcon,
   CloseIcon,
   DownloadIcon,
   EyeIcon,
@@ -28,6 +29,11 @@ function urlHash(s: string): string {
 export const VIEWS: Array<{ id: VideoView; label: string; empty: string }> = [
   { id: 'review', label: 'To review', empty: 'Nothing to review. Fetch new videos from a source.' },
   { id: 'scheduled', label: 'Download queue', empty: 'No videos are scheduled for download.' },
+  {
+    id: 'later',
+    label: 'Watch later',
+    empty: 'No videos marked for later. Videos you mark here are neither downloaded nor hidden.',
+  },
   { id: 'dismissed', label: 'Hidden', empty: 'No hidden videos.' },
   { id: 'ignored', label: 'Ignored by rules', empty: "No videos were ignored by the sources' rules." },
   { id: 'all', label: 'All', empty: 'No videos cataloged yet.' },
@@ -40,6 +46,8 @@ function matchesView(v: Video, view: VideoView): boolean {
       return v.status === 'new' && !v.ignored
     case 'scheduled':
       return v.status === 'scheduled'
+    case 'later':
+      return v.status === 'later'
     case 'dismissed':
       return v.status === 'dismissed'
     case 'ignored':
@@ -69,6 +77,12 @@ function StatusBadge({ video }: { video: Video }) {
       </span>
     )
   }
+  if (video.status === 'later')
+    return (
+      <span className="absolute top-1.5 right-1.5 flex items-center gap-1 rounded bg-amber-600 px-1.5 py-0.5 text-xs font-medium text-white shadow">
+        <ClockIcon width={12} height={12} /> Watch later
+      </span>
+    )
   if (video.status === 'dismissed')
     return (
       <span className="absolute top-1.5 right-1.5 flex items-center gap-1 rounded bg-zinc-800/90 px-1.5 py-0.5 text-xs font-medium text-white shadow">
@@ -207,6 +221,23 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
                     onClick={() => onStatus(video, 'scheduled')}
                   >
                     <DownloadIcon width={15} height={15} />
+                  </button>
+                )}
+                {video.status === 'later' ? (
+                  <button
+                    className={quickBtn}
+                    title="Remove from watch later (back to review)"
+                    onClick={() => onStatus(video, 'new')}
+                  >
+                    <UndoIcon width={15} height={15} />
+                  </button>
+                ) : (
+                  <button
+                    className={quickBtn}
+                    title="Watch later (keep it without downloading or hiding it)"
+                    onClick={() => onStatus(video, 'later')}
+                  >
+                    <ClockIcon width={15} height={15} />
                   </button>
                 )}
                 {video.status === 'dismissed' ? (
@@ -504,7 +535,9 @@ export function VideoGrid({ source }: { source?: string }) {
       { [status]: [v.id] },
       status === 'scheduled'
         ? 'Scheduled for download'
-        : status === 'dismissed'
+        : status === 'later'
+          ? 'Marked for later'
+          : status === 'dismissed'
           ? 'Video hidden'
           : 'Moved back to review',
     )
@@ -630,10 +663,12 @@ export function VideoGrid({ source }: { source?: string }) {
     return { videos: items.slice(from, to), next: items[to]?.id }
   }
   const isRest = (v: Video) => !selected.has(v.id) && v.status === 'new' && !v.ignored
+  // "Hide all" never hides videos marked for later, except in the Watch later list itself
+  const isHideable = (v: Video) => v.status !== 'dismissed' && (v.status !== 'later' || view === 'later')
   const footerCounts = (videos: Video[]): FooterCounts => {
     const c = { hideable: 0, selected: 0, rest: 0 }
     for (const v of videos) {
-      if (v.status !== 'dismissed') c.hideable++
+      if (isHideable(v)) c.hideable++
       if (selected.has(v.id)) c.selected++
       else if (isRest(v)) c.rest++
     }
@@ -643,7 +678,7 @@ export function VideoGrid({ source }: { source?: string }) {
   /** Hide (= mark as not intended for download) a section, optionally with all previous ones. */
   const hideSections = (index: number, includePrevious: boolean) => {
     const { videos, next } = sectionScope(index, includePrevious)
-    const ids = videos.filter((v) => v.status !== 'dismissed').map((v) => v.id)
+    const ids = videos.filter(isHideable).map((v) => v.id)
     const what = includePrevious && index > 0 ? scopeLabels(index).scope : byDay ? 'this day' : `section ${index + 1}`
     void changeStatus({ dismissed: ids }, `Hid ${ids.length} video${ids.length === 1 ? '' : 's'} of ${what}`, next)
   }
@@ -828,6 +863,14 @@ export function VideoGrid({ source }: { source?: string }) {
                     <button
                       className="btn"
                       disabled={busy || n === 0}
+                      title="Keep the selected videos for later, without downloading or hiding them"
+                      onClick={() => changeStatus({ later: selectedIds }, `Marked ${n} for later`)}
+                    >
+                      <ClockIcon width={15} height={15} /> Watch later
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={busy || n === 0}
                       onClick={() => changeStatus({ scheduled: selectedIds }, `Scheduled ${n} for download`)}
                     >
                       <DownloadIcon width={15} height={15} /> Schedule
@@ -859,6 +902,16 @@ export function VideoGrid({ source }: { source?: string }) {
                         onClick={() => changeStatus({ scheduled: selectedIds }, `Scheduled ${n} for download`)}
                       >
                         <DownloadIcon width={15} height={15} /> Schedule
+                      </button>
+                    )}
+                    {view !== 'later' && (
+                      <button
+                        className="btn"
+                        disabled={busy || n === 0}
+                        title="Keep the selected videos for later, without downloading or hiding them"
+                        onClick={() => changeStatus({ later: selectedIds }, `Marked ${n} for later`)}
+                      >
+                        <ClockIcon width={15} height={15} /> Watch later
                       </button>
                     )}
                     {view !== 'dismissed' && (
