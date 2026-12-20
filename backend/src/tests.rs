@@ -30,7 +30,9 @@ fn listing_page(page: u32) -> String {
                     <h3>{title}</h3>
                     <time datetime="2024-0{page}-1{i}T10:00:00Z">some date</time>
                     <span class="duration">{i}:30</span>
-                </article>"#
+                    <span class="by">Uploader {u}</span>
+                </article>"#,
+                u = i % 2
             ));
         }
     }
@@ -335,6 +337,105 @@ async fn html_listing_crawl() {
     let r = run(&env, "html-listing", RunMode::Backfill, false).await;
     assert_eq!(r.pages, 2, "{}", r.log);
     assert_eq!(r.stop_reason.as_deref(), Some("no more pages"));
+}
+
+async fn recommended(env: &Env, source: &str, recommended: &str) -> Vec<(String, Option<String>)> {
+    db::list_videos(
+        &env.db,
+        &db::VideoQuery {
+            source: Some(source.into()),
+            view: Some("all".into()),
+            recommended: Some(recommended.into()),
+            sort: Some("title".into()),
+            limit: Some(500),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .items
+    .into_iter()
+    .map(|v| (v.external_id, v.recommend_group))
+    .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn html_listing_recommendations() {
+    let base = mock_server().await;
+    let env = setup().await;
+    let mut cfg = json!({
+        "start_url": format!("{base}/list?page=1"),
+        "page_url_template": format!("{base}/list?page={{page}}"),
+        "item_selector": "article.video",
+        "title_selector": "h3",
+        "author_selector": ".by",
+        "id_regex": "/watch/(\\w+)",
+        "recommend_title_regexes": ["^video 1\\d$", "SKIP"],
+        "recommend_group_by": "uploader"
+    });
+    db::set_source_config(&env.db, "html-listing", &cfg).await.unwrap();
+
+    let dry = env.crawler.dry_run("html-listing", None).await.unwrap();
+    assert!(dry.ok, "dry run failed: {:?} {:?}", dry.error, dry.logs);
+    assert_eq!(dry.videos[1]["recommendation"]["group"], "Uploader 1");
+    assert_eq!(
+        dry.videos[1]["recommendation"]["reason"],
+        "title matches \"^video 1\\d$\""
+    );
+
+    let r = run(&env, "html-listing", RunMode::Update, true).await;
+    assert_eq!(r.status, "success", "{r:?}\n{}", r.log);
+    assert_eq!(r.videos_new, 12);
+
+    // grouped by uploader (case-insensitive regexes), groups in order, then the sort order
+    let s = |id: &str, g: &str| (id.to_string(), Some(g.to_string()));
+    assert_eq!(
+        recommended(&env, "html-listing", "only").await,
+        vec![
+            s("v10", "Uploader 0"),
+            s("v12", "Uploader 0"),
+            s("v21", "Uploader 1"), // "Please skip this 21"
+            s("v11", "Uploader 1"),
+            s("v13", "Uploader 1"),
+        ]
+    );
+    assert_eq!(recommended(&env, "html-listing", "exclude").await.len(), 7);
+    let v = videos(&env, "html-listing", "all")
+        .await
+        .items
+        .into_iter()
+        .find(|v| v.external_id == "v11")
+        .unwrap();
+    assert!(v.recommended);
+    assert_eq!(v.recommend_reason.as_deref(), Some("title matches \"^video 1\\d$\""));
+
+    // changed rules are applied to the whole catalog
+    cfg["recommend_title_regexes"] = json!(["video 3"]);
+    cfg["recommend_group_by"] = json!("none");
+    db::set_source_config(&env.db, "html-listing", &cfg).await.unwrap();
+    let (checked, recommended_n, changed) = env.crawler.reapply_recommendations("html-listing").await.unwrap();
+    assert_eq!((checked, recommended_n, changed), (12, 4, 9));
+    let ids: Vec<_> = recommended(&env, "html-listing", "only").await;
+    assert_eq!(
+        ids,
+        ["v30", "v31", "v32", "v33"]
+            .iter()
+            .map(|id| (id.to_string(), None))
+            .collect::<Vec<_>>()
+    );
+
+    // a re-crawl keeps them in sync, too (crawling all pages, although they are known)
+    cfg["recommend_title_regexes"] = json!([]);
+    db::set_source_config(&env.db, "html-listing", &cfg).await.unwrap();
+    db::set_source_settings(
+        &env.db,
+        "html-listing",
+        &json!({ "page_delay_ms": 0, "max_pages": 10, "stop_after_known_pages": 0 }),
+    )
+    .await
+    .unwrap();
+    run(&env, "html-listing", RunMode::Update, true).await;
+    assert!(recommended(&env, "html-listing", "only").await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

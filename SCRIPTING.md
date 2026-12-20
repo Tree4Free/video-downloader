@@ -82,6 +82,35 @@ as known) but hidden in the UI. After changing ignore-related configuration use
 **Re-apply ignore rules** to re-evaluate the whole catalog. Videos hidden/shown manually in
 the UI are never changed by the script.
 
+### `pub fn recommend(video, ctx)` (optional)
+
+Called for each video of a fetched page. Recommended videos are shown in a separate section above the
+list to review, grouped by the key you return. Return:
+
+| value | meaning |
+|---|---|
+| `false` / `None` / `""` | not recommended |
+| `true` | recommended, without a group |
+| a string | recommended, grouped by this key (e.g. `video.author`) |
+| `#{ group, reason }` | recommended; both keys optional, `reason` is shown on the video card |
+| `#{ recommend: false }` | not recommended |
+
+Recommendations are always controlled by the script: every crawl that sees a video again
+updates them. After changing recommendation-related configuration use **Re-apply recommendations**
+to re-evaluate the whole catalog (`ctx.mode` is then `recommend`).
+
+```rune
+pub fn recommend(video, ctx) {
+    for pattern in ctx.config.recommend_title_regexes {
+        // (?i): case-insensitive
+        if regex::is_match(`(?i)${pattern}`, video.title)? {
+            return Ok(#{ group: video.author, reason: `title matches "${pattern}"` });
+        }
+    }
+    Ok(None)
+}
+```
+
 ## Runs and thresholds
 
 * **Fetch next page / first page** — exactly one `fetch` call (manual), continuing from the

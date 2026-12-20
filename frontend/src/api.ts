@@ -40,6 +40,8 @@ export interface Source {
   homepage: string | null
   icon_url: string | null
   has_filter: boolean
+  /** the script exports recommend(video, ctx) */
+  has_recommend: boolean
   loaded: boolean
   error: string | null
   enabled: boolean
@@ -81,6 +83,11 @@ export interface Video {
   last_seen_at: string
   status: VideoStatus
   status_changed_at: string | null
+  /** recommended by the source script's recommend() hook */
+  recommended: boolean
+  /** key the recommended videos are grouped by (e.g. the uploader), null: not grouped */
+  recommend_group: string | null
+  recommend_reason: string | null
   /** state of the video's download job, null without one */
   download_status: DownloadStatus | null
 }
@@ -272,6 +279,8 @@ export interface VideoFilter {
   q?: string
   view?: VideoView
   sort?: 'published' | 'oldest' | 'cataloged' | 'changed' | 'title'
+  /** only: just the recommended videos (ordered by group first), exclude: none of them */
+  recommended?: 'only' | 'exclude'
   limit?: number
   offset?: number
 }
@@ -305,6 +314,11 @@ export const api = {
   test: (id: string, cursor?: Json) =>
     request<DryRunResult>('POST', `/api/sources/${enc(id)}/test`, cursor === undefined ? {} : { cursor }),
   resetState: (id: string) => request<SourceDetail>('POST', `/api/sources/${enc(id)}/reset-state`),
+  reapplyRecommendations: (id: string) =>
+    request<{ checked: number; recommended: number; changed: number }>(
+      'POST',
+      `/api/sources/${enc(id)}/reapply-recommendations`,
+    ),
   reapplyFilter: (id: string) =>
     request<{ checked: number; newly_ignored: number; newly_visible: number }>(
       'POST',

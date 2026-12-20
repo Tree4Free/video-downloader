@@ -91,6 +91,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/sources/{id}/test", post(test_fetch))
         .route("/api/sources/{id}/reset-state", post(reset_state))
         .route("/api/sources/{id}/reapply-filter", post(reapply_filter))
+        .route(
+            "/api/sources/{id}/reapply-recommendations",
+            post(reapply_recommendations),
+        )
         .route("/api/sources/{id}/videos", axum::routing::delete(delete_videos))
         .route("/api/sources/{id}/assets/{*path}", get(get_asset))
         .route(
@@ -147,6 +151,7 @@ fn source_summary(
         "homepage": meta.and_then(|m| m.homepage.clone()),
         "icon_url": icon_url,
         "has_filter": meta.map(|m| m.has_filter).unwrap_or(false),
+        "has_recommend": meta.map(|m| m.has_recommend).unwrap_or(false),
         "loaded": loaded.is_some(),
         "error": error,
         "enabled": row.map(|r| r.enabled).unwrap_or(true),
@@ -481,6 +486,13 @@ async fn reapply_filter(State(st): S, Path(id): Path<String>) -> ApiResult<Json<
     let (checked, ignored, visible) = st.crawler.reapply_filter(&id).await?;
     Ok(Json(
         json!({ "checked": checked, "newly_ignored": ignored, "newly_visible": visible }),
+    ))
+}
+
+async fn reapply_recommendations(State(st): S, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let (checked, recommended, changed) = st.crawler.reapply_recommendations(&id).await?;
+    Ok(Json(
+        json!({ "checked": checked, "recommended": recommended, "changed": changed }),
     ))
 }
 

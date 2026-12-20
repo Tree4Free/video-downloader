@@ -35,6 +35,23 @@ pub fn meta() {
                     items: #{ "type": "string" },
                     "default": [],
                 },
+                recommend_title_regexes: #{
+                    "type": "array",
+                    title: "Recommend videos whose title matches",
+                    description: "Regular expressions, case-insensitive. Recommended videos are shown in a separate section above the list.",
+                    items: #{ "type": "string" },
+                    "default": [],
+                },
+                recommend_group_by: #{
+                    "type": "string",
+                    title: "Group recommended videos by",
+                    oneOf: [
+                        #{ "const": "none", title: "Nothing" },
+                        #{ "const": "uploader", title: "Channel" },
+                        #{ "const": "pattern", title: "Matching pattern" },
+                    ],
+                    "default": "uploader",
+                },
             },
         },
         ui_schema: #{
@@ -43,6 +60,8 @@ pub fn meta() {
                 #{ "type": "Control", scope: "#/properties/channels" },
                 #{ "type": "Control", scope: "#/properties/ignore_shorts" },
                 #{ "type": "Control", scope: "#/properties/exclude_keywords" },
+                #{ "type": "Control", scope: "#/properties/recommend_title_regexes" },
+                #{ "type": "Control", scope: "#/properties/recommend_group_by" },
                 #{ "type": "Control", scope: "#/properties/feed_url_template" },
             ],
         },
@@ -119,4 +138,21 @@ pub fn should_ignore(video, ctx) {
         }
     }
     None
+}
+
+/// Recommend videos whose title matches one of the configured regexes (case-insensitive).
+/// They are listed in a separate section, grouped by the uploader or the matching pattern.
+pub fn recommend(video, ctx) {
+    let config = ctx.config;
+    for pattern in config.recommend_title_regexes {
+        if pattern != "" && regex::is_match(`(?i)${pattern}`, video.title)? {
+            let group = match config.recommend_group_by {
+                "uploader" => video.author,
+                "pattern" => Some(pattern),
+                _ => None,
+            };
+            return Ok(#{ group, reason: `title matches "${pattern}"` });
+        }
+    }
+    Ok(None)
 }

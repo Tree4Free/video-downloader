@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use crate::db::{self, Db, RunProgress, VideoInput};
+use crate::db::{self, Db, Recommendation, RunProgress, VideoInput};
 use crate::registry::{Registry, SourceEntry};
 use crate::script::{self, LoadedScript, host};
 use crate::timeutil;
@@ -257,7 +257,31 @@ pub fn normalize_video(v: &Json) -> Result<VideoInput, String> {
         extra,
         ignored: o.get("ignored").and_then(|v| v.as_bool()).unwrap_or(false),
         ignore_reason: json_str(o.get("ignore_reason")),
+        recommendation: None,
     })
+}
+
+/// Interpret the result of `recommend`: `true` (ungrouped), a group key string, or
+/// `#{ group, reason }` recommend the video; `false`, `None`, `""` and
+/// `#{ recommend: false }` don't.
+fn interpret_recommend(j: &Json) -> Option<Recommendation> {
+    match j {
+        Json::Bool(true) => Some(Recommendation::default()),
+        Json::String(_) | Json::Number(_) => json_str(Some(j)).map(|group| Recommendation {
+            group: Some(group),
+            reason: None,
+        }),
+        Json::Object(o) => {
+            if o.get("recommend").and_then(|v| v.as_bool()) == Some(false) {
+                return None;
+            }
+            Some(Recommendation {
+                group: json_str(o.get("group")),
+                reason: json_str(o.get("reason")),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Interpret the result of `should_ignore`.
@@ -563,6 +587,12 @@ impl Crawler {
                                     }
                                 }
                             }
+                            if script.meta.has_recommend {
+                                match vm.call("recommend", vec![v.script_json(), ctx.clone()]) {
+                                    Ok(r) => v.recommendation = interpret_recommend(&r),
+                                    Err(e) => host::log("warn", format!("recommend failed for {}: {e}", v.external_id)),
+                                }
+                            }
                             videos.push(v);
                         }
                         Err(e) => host::log("warn", format!("skipping invalid video: {e} ({raw})")),
@@ -693,6 +723,12 @@ impl Crawler {
                                                 Err(e) => invalid.push(format!("should_ignore: {e}")),
                                             }
                                         }
+                                        if script.meta.has_recommend {
+                                            match vm.call("recommend", vec![n.script_json(), ctx.clone()]) {
+                                                Ok(r) => n.recommendation = interpret_recommend(&r),
+                                                Err(e) => invalid.push(format!("recommend: {e}")),
+                                            }
+                                        }
                                         videos.push(serde_json::to_value(&n).unwrap_or(Json::Null))
                                     }
                                     Err(e) => invalid.push(format!("{e}: {v}")),
@@ -780,6 +816,43 @@ impl Crawler {
         Ok((checked, ignored, visible))
     }
 
+    /// Re-run `recommend` over all cataloged videos of a source.
+    /// Returns (checked, recommended, changed).
+    pub async fn reapply_recommendations(&self, source_id: &str) -> Result<(usize, usize, u64), CrawlError> {
+        let inputs = self.inputs(source_id).await?;
+        if !inputs.script.meta.has_recommend {
+            return Err(CrawlError::Other(
+                "script does not export `recommend(video, ctx)`".into(),
+            ));
+        }
+        let videos = db::source_videos(&self.db, source_id).await?;
+        let reg = self.registry.clone();
+        let id = source_id.to_string();
+        let decisions = tokio::task::spawn_blocking(move || {
+            let mut vm = reg.engine.vm(&inputs.script.compiled);
+            let host_ctx = host::HostCtx::new(&id, &inputs.entry.dir, None, Arc::new(AtomicBool::new(false)))
+                .map_err(|e| CrawlError::Other(e.to_string()))?;
+            let ctx = json!({
+                "source_id": id, "config": inputs.config, "cursor": Json::Null, "state": inputs.state, "page": 0,
+                "mode": "recommend", "run_started_at": timeutil::now_str(), "last_run": inputs.last_run, "catalog": inputs.catalog,
+            });
+            let (res, _) = host::with_installed(host_ctx, || {
+                let mut out = Vec::new();
+                for v in &videos {
+                    let r = vm.call("recommend", vec![v.script_json(), ctx.clone()]).map_err(CrawlError::Other)?;
+                    out.push((v.id, interpret_recommend(&r)));
+                }
+                Ok::<_, CrawlError>(out)
+            });
+            res
+        })
+        .await
+        .map_err(|e| CrawlError::Other(e.to_string()))??;
+        let recommended = decisions.iter().filter(|(_, r)| r.is_some()).count();
+        let changed = db::set_recommendations(&self.db, &decisions).await?;
+        Ok((decisions.len(), recommended, changed))
+    }
+
     /// Start scheduled update crawls that are due.
     pub async fn run_due_schedules(self: &Arc<Self>) {
         let rows = match db::list_sources(&self.db).await {
@@ -843,6 +916,31 @@ mod tests {
         assert_eq!(v.tags, vec!["a", "b"]);
         assert_eq!(v.thumbnail_url.as_deref(), Some("https://x/t.jpg"));
         assert!(normalize_video(&json!({"title": "no url"})).is_err());
+    }
+
+    #[test]
+    fn recommend_results() {
+        let group = |g: &str| {
+            Some(Recommendation {
+                group: Some(g.into()),
+                reason: None,
+            })
+        };
+        assert_eq!(interpret_recommend(&json!(true)), Some(Recommendation::default()));
+        assert_eq!(interpret_recommend(&json!(false)), None);
+        assert_eq!(interpret_recommend(&json!(null)), None);
+        assert_eq!(interpret_recommend(&json!("  ")), None);
+        assert_eq!(interpret_recommend(&json!(" Alice ")), group("Alice"));
+        assert_eq!(interpret_recommend(&json!(42)), group("42"));
+        assert_eq!(
+            interpret_recommend(&json!({"group": "Bob", "reason": "matches \"live\""})),
+            Some(Recommendation {
+                group: Some("Bob".into()),
+                reason: Some("matches \"live\"".into())
+            })
+        );
+        assert_eq!(interpret_recommend(&json!({"reason": "x"})).and_then(|r| r.group), None);
+        assert_eq!(interpret_recommend(&json!({"recommend": false, "group": "Bob"})), None);
     }
 
     #[test]
