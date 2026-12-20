@@ -14,6 +14,8 @@ export interface SourceStats {
   /** not ignored and not reviewed yet */
   new: number
   scheduled: number
+  /** kept for later: neither downloaded nor hidden */
+  later: number
   dismissed: number
   newest_published_at: string | null
   oldest_published_at: string | null
@@ -90,8 +92,8 @@ export interface Video {
   download_status: DownloadStatus | null
 }
 
-export type VideoStatus = 'new' | 'scheduled' | 'dismissed'
-export type VideoView = 'review' | 'scheduled' | 'dismissed' | 'ignored' | 'all'
+export type VideoStatus = 'new' | 'scheduled' | 'later' | 'dismissed'
+export type VideoView = 'review' | 'scheduled' | 'later' | 'dismissed' | 'ignored' | 'all'
 export type StatusChanges = Partial<Record<VideoStatus, number[]>>
 
 export interface VideoPage {

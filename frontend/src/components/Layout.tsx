@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation } from 'react-router-dom'
 import { useApp } from '../state'
 import { compactNumber } from '../format'
 import {
+  ClockIcon,
   CloseIcon,
   CodeIcon,
   DownloadIcon,
@@ -44,6 +45,7 @@ function Sidebar() {
     <nav className="flex h-full flex-col gap-1 overflow-y-auto p-3">
       <ViewLink view="review" icon={<GridIcon />} label="To review" count={sum((s) => s.stats.new)} />
       <ViewLink view="scheduled" icon={<DownloadIcon />} label="Download queue" count={sum((s) => s.stats.scheduled)} />
+      <ViewLink view="later" icon={<ClockIcon />} label="Watch later" count={sum((s) => s.stats.later)} />
       <ViewLink view="dismissed" icon={<EyeOffIcon />} label="Hidden" count={sum((s) => s.stats.dismissed)} />
       <NavLink to="/downloads" end className={navClass}>
         {dc && dc.downloading > 0 ? <Spinner className="text-indigo-500" /> : <InboxIcon />}

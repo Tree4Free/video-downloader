@@ -25,6 +25,10 @@ React UI.
   **Download queue**, all other videos you have looked at are **hidden** (videos further down
   that were never loaded are left alone). Hidden videos can be listed and restored at any time,
   and every bulk action can be undone. Hidden/scheduled videos still count as known for crawls.
+* **Watch later:** mark a video (clock button on its card, or **Watch later** in Select mode) to keep
+  it for later: it is neither downloaded nor hidden, leaves the review list and is listed under
+  **Watch later**. "Schedule N, hide M others" and a section footer's **Hide all** leave these
+  videos alone (except in the Watch later list itself). They still count as known for crawls.
 * **Recommendations:** a source can recommend videos (e.g. by matching their title against regular
   expressions) with an optional group key such as the uploader. In **To review**, recommended videos
   are listed in a separate, collapsible section above all other videos, one group per key, and each

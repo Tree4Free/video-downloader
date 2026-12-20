@@ -581,7 +581,7 @@ async fn get_thumbnail(State(st): S, Path(id): Path<i64>) -> ApiResult<Response>
         .into_response())
 }
 
-/// Bulk review update: `{ "scheduled": [ids], "dismissed": [ids], "new": [ids] }`.
+/// Bulk review update: `{ "scheduled": [ids], "later": [ids], "dismissed": [ids], "new": [ids] }`.
 /// Applied in one transaction, e.g. "schedule these, hide those".
 async fn set_video_status(
     State(st): S,

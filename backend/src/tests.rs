@@ -309,6 +309,18 @@ async fn html_listing_crawl() {
     let r = run(&env, "html-listing", RunMode::Update, false).await;
     assert_eq!(r.videos_new, 0, "dismissed/scheduled videos still count as known");
     assert_eq!(videos(&env, "html-listing", "dismissed").await.total, 10);
+    // watch later: neither hidden nor downloaded, survives re-crawls, counts as known
+    db::set_video_status(&env.db, &[("later", &rest[..2])]).await.unwrap();
+    assert_eq!(videos(&env, "html-listing", "later").await.total, 2);
+    assert_eq!(videos(&env, "html-listing", "dismissed").await.total, 8);
+    let stats = db::source_stats_one(&env.db, "html-listing").await.unwrap();
+    assert_eq!((stats.new, stats.scheduled, stats.later, stats.dismissed), (0, 2, 2, 8));
+    let r = run(&env, "html-listing", RunMode::Update, false).await;
+    assert_eq!(r.videos_new, 0, "watch later videos still count as known");
+    assert_eq!(videos(&env, "html-listing", "later").await.total, 2);
+    db::set_video_status(&env.db, &[("dismissed", &rest[..2])])
+        .await
+        .unwrap();
     // restoring hidden videos
     db::set_video_status(&env.db, &[("new", &rest[..3])]).await.unwrap();
     assert_eq!(videos(&env, "html-listing", "review").await.total, 3);
@@ -844,8 +856,10 @@ async fn download_queue_downloads_scheduled_videos_and_retries_failures() {
     assert_eq!((page.total, page.counts.queued, page.counts.done), (1, 1, 1));
     assert_eq!(page.items[0].attempts, 0);
 
-    // unscheduling drops waiting jobs but keeps finished ones
-    db::set_video_status(&env.db, &[("new", &[ok, bad])]).await.unwrap();
+    // unscheduling (back to review or to watch later) drops waiting jobs but keeps finished ones
+    db::set_video_status(&env.db, &[("new", &[ok]), ("later", &[bad])])
+        .await
+        .unwrap();
     d.tick().await.unwrap();
     let c = crate::downloads::counts(&env.db).await.unwrap();
     assert_eq!((c.queued, c.failed, c.done), (0, 0, 1));
