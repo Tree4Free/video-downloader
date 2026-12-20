@@ -59,6 +59,10 @@
           ]
         },
         {
+          "type": "Control",
+          "scope": "#/properties/author_selector"
+        },
+        {
           "type": "HorizontalLayout",
           "elements": [
             {
@@ -105,6 +109,20 @@
         {
           "type": "Control",
           "scope": "#/properties/min_duration_seconds"
+        }
+      ]
+    },
+    {
+      "type": "Group",
+      "label": "Recommendations",
+      "elements": [
+        {
+          "type": "Control",
+          "scope": "#/properties/recommend_title_regexes"
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/recommend_group_by"
         }
       ]
     }

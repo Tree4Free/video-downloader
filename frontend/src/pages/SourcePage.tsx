@@ -172,6 +172,22 @@ function ConfigureTab({ source, reload }: { source: SourceDetail; reload: () => 
               {saving === 'filter' && <Spinner />} Re-apply ignore rules
             </button>
           )}
+          {source.has_recommend && (
+            <button
+              className="btn"
+              disabled={!!saving}
+              title="Run recommend() over all cataloged videos again (e.g. after changing recommendation rules)"
+              onClick={() =>
+                act('recommend', async () => {
+                  const r = await api.reapplyRecommendations(source.id)
+                  bumpCatalog()
+                  return `Checked ${r.checked}: ${r.recommended} recommended (${r.changed} changed)`
+                })
+              }
+            >
+              {saving === 'recommend' && <Spinner />} Re-apply recommendations
+            </button>
+          )}
         </div>
       </section>
 

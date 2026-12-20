@@ -12,11 +12,14 @@ import {
   SearchIcon,
   SourceIcon,
   Spinner,
+  StarIcon,
   UndoIcon,
   VideoIcon,
 } from './Icons'
 
 const PAGE = 48
+/** recommended videos shown above the list to review (the API's page limit) */
+const RECOMMENDED_LIMIT = 500
 
 /** Short hash of the thumbnail URL: busts the browser cache when a source changes it. */
 function urlHash(s: string): string {
@@ -222,6 +225,18 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
             )}
           </span>
         </div>
+        {video.recommended && (
+          <div
+            className="flex items-center gap-1 text-xs text-indigo-700 dark:text-indigo-400"
+            title={video.recommend_reason ?? undefined}
+          >
+            <StarIcon width={12} height={12} className="shrink-0" />
+            <span className="truncate">
+              Recommended
+              {video.recommend_reason ? `: ${video.recommend_reason}` : ''}
+            </span>
+          </div>
+        )}
         {video.ignored && (
           <div className="text-xs text-amber-700 dark:text-amber-400">
             Ignored{video.ignore_origin === 'manual' ? ' manually' : ''}
@@ -373,8 +388,14 @@ export function VideoGrid({ source }: { source?: string }) {
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
+  // To review: videos recommended by their source are listed separately above the others
+  const splitRecommended = view === 'review'
+  const [recItems, setRecItems] = useState<Video[]>([])
+  const [recTotal, setRecTotal] = useState(0)
+  const [recOpen, setRecOpen] = useState(true)
   const lastClicked = useRef<number | null>(null)
   const reqId = useRef(0)
+  const recReqId = useRef(0)
   const sentinel = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -388,7 +409,15 @@ export function VideoGrid({ source }: { source?: string }) {
       setLoading(true)
       setError(null)
       try {
-        const page = await api.videos({ source, q: debouncedQ, view, sort, limit: PAGE, offset })
+        const page = await api.videos({
+          source,
+          q: debouncedQ,
+          view,
+          sort,
+          recommended: splitRecommended ? 'exclude' : undefined,
+          limit: PAGE,
+          offset,
+        })
         if (id !== reqId.current) return
         setItems((prev) => (offset === 0 ? page.items : [...prev, ...page.items]))
         setTotal(page.total)
@@ -398,14 +427,43 @@ export function VideoGrid({ source }: { source?: string }) {
         if (id === reqId.current) setLoading(false)
       }
     },
-    [source, debouncedQ, view, sort],
+    [source, debouncedQ, view, sort, splitRecommended],
   )
+
+  /** Load the recommended videos (all of them, up to the API's limit), grouped by the server. */
+  const loadRecommended = useCallback(async () => {
+    const id = ++recReqId.current
+    if (!splitRecommended) {
+      setRecItems([])
+      setRecTotal(0)
+      return
+    }
+    try {
+      const page = await api.videos({
+        source,
+        q: debouncedQ,
+        view,
+        sort,
+        recommended: 'only',
+        limit: RECOMMENDED_LIMIT,
+      })
+      if (id !== recReqId.current) return
+      setRecItems(page.items)
+      setRecTotal(page.total)
+    } catch (e) {
+      if (id === recReqId.current) setError(errorMessage(e))
+    }
+  }, [source, debouncedQ, view, sort, splitRecommended])
 
   // reload from the start whenever the query changes or the catalog changed
   useEffect(() => {
     setSelected(new Set())
     void load(0)
-  }, [load, catalogVersion])
+    void loadRecommended()
+  }, [load, loadRecommended, catalogVersion])
+
+  /** Every loaded video: the recommended ones first, as they are shown. */
+  const allItems = useMemo(() => [...recItems, ...items], [recItems, items])
 
   const hasMore = items.length < total
   useEffect(() => {
@@ -429,17 +487,22 @@ export function VideoGrid({ source }: { source?: string }) {
         ids.forEach((id) => statusOf.set(id, status))
       }
       const now = new Date().toISOString()
-      const next = items.flatMap((v) => {
-        const s = statusOf.get(v.id)
-        if (!s) return [v]
-        const nv = { ...v, status: s, status_changed_at: now }
-        return matchesView(nv, view) ? [nv] : []
-      })
+      const update = (list: Video[]) =>
+        list.flatMap((v) => {
+          const s = statusOf.get(v.id)
+          if (!s) return [v]
+          const nv = { ...v, status: s, status_changed_at: now }
+          return matchesView(nv, view) ? [nv] : []
+        })
+      const next = update(items)
       setTotal((t) => Math.max(0, t - (items.length - next.length)))
       setItems(next)
+      const nextRec = update(recItems)
+      setRecTotal((t) => Math.max(0, t - (recItems.length - nextRec.length)))
+      setRecItems(nextRec)
       setSelected(new Set())
     },
-    [items, view],
+    [items, recItems, view],
   )
 
   /**
@@ -455,7 +518,7 @@ export function VideoGrid({ source }: { source?: string }) {
     scrollAnchor.current = null
     const el = document.querySelector(`[data-video-id="${anchor.id}"]`)
     if (el) window.scrollBy(0, el.getBoundingClientRect().top - anchor.top)
-  }, [items])
+  }, [items, recItems])
 
   /**
    * Persist status changes, with an undo action restoring the previous statuses.
@@ -466,7 +529,7 @@ export function VideoGrid({ source }: { source?: string }) {
       const ids = Object.values(changes).flat()
       if (ids.length === 0) return
       const before: StatusChanges = {}
-      for (const v of items) {
+      for (const v of allItems) {
         if (ids.includes(v.id)) (before[v.status] ??= []).push(v.id)
       }
       setBusy(true)
@@ -485,6 +548,7 @@ export function VideoGrid({ source }: { source?: string }) {
               await api.setStatus(before)
               void refreshSources()
               void load(0)
+              void loadRecommended()
             } catch (e) {
               toast(errorMessage(e), 'error')
             }
@@ -496,7 +560,7 @@ export function VideoGrid({ source }: { source?: string }) {
         setBusy(false)
       }
     },
-    [items, applyLocal, refreshSources, toast, load],
+    [allItems, applyLocal, refreshSources, toast, load, loadRecommended],
   )
 
   const onStatus = (v: Video, status: VideoStatus) =>
@@ -529,10 +593,10 @@ export function VideoGrid({ source }: { source?: string }) {
       const next = new Set(prev)
       // shift-click selects the range since the last clicked card
       if (shift && anchor !== null) {
-        const a = items.findIndex((x) => x.id === anchor)
-        const b = items.findIndex((x) => x.id === v.id)
+        const a = allItems.findIndex((x) => x.id === anchor)
+        const b = allItems.findIndex((x) => x.id === v.id)
         if (a >= 0 && b >= 0) {
-          for (let i = Math.min(a, b); i <= Math.max(a, b); i++) next.add(items[i].id)
+          for (let i = Math.min(a, b); i <= Math.max(a, b); i++) next.add(allItems[i].id)
           return next
         }
       }
@@ -560,11 +624,14 @@ export function VideoGrid({ source }: { source?: string }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [selecting])
 
-  const selectedIds = useMemo(() => items.filter((v) => selected.has(v.id)).map((v) => v.id), [items, selected])
+  const selectedIds = useMemo(
+    () => allItems.filter((v) => selected.has(v.id)).map((v) => v.id),
+    [allItems, selected],
+  )
   // "the rest" = loaded (i.e. seen) videos of this view that are not selected; never unseen ones
   const restIds = useMemo(
-    () => items.filter((v) => !selected.has(v.id) && v.status === 'new' && !v.ignored).map((v) => v.id),
-    [items, selected],
+    () => allItems.filter((v) => !selected.has(v.id) && v.status === 'new' && !v.ignored).map((v) => v.id),
+    [allItems, selected],
   )
   const n = selectedIds.length
 
@@ -663,6 +730,53 @@ export function VideoGrid({ source }: { source?: string }) {
     )
   }
 
+  /** Recommended videos, one section per group key (the server lists them group by group). */
+  const recGroups = useMemo((): Section[] => {
+    const out: Section[] = []
+    const grouped = recItems.some((v) => v.recommend_group !== null)
+    for (let i = 0; i < recItems.length; ) {
+      const group = recItems[i].recommend_group
+      let j = i + 1
+      while (j < recItems.length && recItems[j].recommend_group === group) j++
+      const videos = recItems.slice(i, j)
+      const label = group ?? (grouped ? 'Other recommendations' : 'Recommended')
+      out.push({
+        key: `rec:${group ?? ''}`,
+        start: i,
+        videos,
+        heading: label,
+        title: label,
+        detail: `${videos.length.toLocaleString()} recommended video${videos.length === 1 ? '' : 's'}`,
+        // the last group may continue beyond the loaded videos
+        complete: j < recItems.length || recItems.length >= recTotal,
+      })
+      i = j
+    }
+    return out
+  }, [recItems, recTotal])
+
+  /** First video after a recommendation group (keeps its place on screen after a bulk change). */
+  const afterGroup = (g: Section) => allItems[g.start + g.videos.length]?.id
+
+  const hideGroup = (g: Section) => {
+    const ids = g.videos.filter((v) => v.status !== 'dismissed').map((v) => v.id)
+    void changeStatus(
+      { dismissed: ids },
+      `Hid ${ids.length} video${ids.length === 1 ? '' : 's'} of ${g.title}`,
+      afterGroup(g),
+    )
+  }
+
+  const scheduleGroup = (g: Section) => {
+    const picked = g.videos.filter((v) => selected.has(v.id)).map((v) => v.id)
+    const rest = g.videos.filter(isRest).map((v) => v.id)
+    void changeStatus(
+      { scheduled: picked, dismissed: rest },
+      rest.length > 0 ? `Scheduled ${picked.length}, hid ${rest.length}` : `Scheduled ${picked.length} for download`,
+      afterGroup(g),
+    )
+  }
+
   const viewInfo = VIEWS.find((v) => v.id === view)!
 
   return (
@@ -707,7 +821,8 @@ export function VideoGrid({ source }: { source?: string }) {
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-zinc-500">
         <span>
-          {total.toLocaleString()} video{total === 1 ? '' : 's'}
+          {(total + recTotal).toLocaleString()} video{total + recTotal === 1 ? '' : 's'}
+          {recTotal > 0 && ` · ${recTotal.toLocaleString()} recommended`}
           {loading && <Spinner className="ml-2 inline text-indigo-500" />}
         </span>
         {selecting && (
@@ -716,9 +831,79 @@ export function VideoGrid({ source }: { source?: string }) {
       </div>
 
       {error && <div className="card border-red-300 p-3 text-sm text-red-700 dark:text-red-400">{error}</div>}
-      {!loading && items.length === 0 && !error && (
+      {!loading && allItems.length === 0 && !error && (
         <div className="card p-10 text-center text-sm text-zinc-500">
           {debouncedQ ? 'No videos match your search.' : viewInfo.empty}
+        </div>
+      )}
+      {recGroups.length > 0 && (
+        <section
+          aria-label="Recommended"
+          className="flex flex-col gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3 [overflow-anchor:none] sm:p-4 dark:border-indigo-900/60 dark:bg-indigo-950/20"
+        >
+          <button
+            className="flex items-center gap-2 text-left text-sm font-semibold text-indigo-800 dark:text-indigo-300"
+            aria-expanded={recOpen}
+            onClick={() => setRecOpen((o) => !o)}
+          >
+            <StarIcon width={16} height={16} />
+            Recommended by your sources
+            <span className="hidden font-normal text-indigo-700/80 sm:inline dark:text-indigo-400/80">
+              · {recTotal.toLocaleString()} video{recTotal === 1 ? '' : 's'}
+              {recGroups.length > 1 && ` in ${recGroups.length} groups`}
+              {recItems.length < recTotal && ` (first ${recItems.length.toLocaleString()} shown)`}
+            </span>
+            <span className="ml-auto text-xs font-normal text-indigo-700 hover:underline dark:text-indigo-400">
+              {recOpen ? 'Collapse' : 'Show'}
+            </span>
+          </button>
+          {recOpen &&
+            recGroups.map((g) => (
+              <section key={g.key} className="flex flex-col gap-3" aria-label={g.title}>
+                {(recGroups.length > 1 || g.videos[0].recommend_group !== null) && (
+                  <div className="flex items-center gap-3 pt-1 text-xs font-semibold tracking-wide text-indigo-800/80 uppercase dark:text-indigo-300/80">
+                    <span className="truncate normal-case">{g.heading}</span>
+                    <span className="font-normal normal-case">{g.videos.length.toLocaleString()}</span>
+                    <span className="h-px flex-1 bg-indigo-200 dark:bg-indigo-900/60" />
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                  {g.videos.map((v) => (
+                    <VideoCard
+                      key={v.id}
+                      video={v}
+                      selecting={selecting}
+                      selected={selected.has(v.id)}
+                      onToggleSelect={toggleSelect}
+                      onStatus={onStatus}
+                      onUnignore={onUnignore}
+                    />
+                  ))}
+                </div>
+                {g.complete && (
+                  <SectionFooter
+                    index={0}
+                    section={g}
+                    scopeLabel={g.title}
+                    previousLabel=""
+                    own={footerCounts(g.videos)}
+                    upTo={footerCounts(g.videos)}
+                    canHide
+                    selecting={selecting}
+                    busy={busy}
+                    onStartSelecting={() => setSelecting(true)}
+                    onHide={() => hideGroup(g)}
+                    onSchedule={() => scheduleGroup(g)}
+                  />
+                )}
+              </section>
+            ))}
+        </section>
+      )}
+      {recGroups.length > 0 && items.length > 0 && (
+        <div className="flex items-center gap-3 pt-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+          <span>All other videos</span>
+          <span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
         </div>
       )}
       {/* overflow-anchor: scroll positions across bulk changes are kept by `scrollAnchor` */}
@@ -776,7 +961,7 @@ export function VideoGrid({ source }: { source?: string }) {
         </div>
       )}
 
-      {(items.length > 0 || selecting) && (
+      {(allItems.length > 0 || selecting) && (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(0,0,0,0.08)] backdrop-blur lg:left-64 dark:border-zinc-800 dark:bg-zinc-900/95">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
             <div className="mr-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -785,9 +970,9 @@ export function VideoGrid({ source }: { source?: string }) {
                   <span className="font-medium">{n} selected</span>
                   <button
                     className="text-indigo-600 hover:underline dark:text-indigo-400"
-                    onClick={() => setSelected(new Set(items.map((v) => v.id)))}
+                    onClick={() => setSelected(new Set(allItems.map((v) => v.id)))}
                   >
-                    All loaded ({items.length})
+                    All loaded ({allItems.length})
                   </button>
                   {n > 0 && (
                     <button
@@ -800,7 +985,8 @@ export function VideoGrid({ source }: { source?: string }) {
                 </>
               ) : (
                 <span className="text-zinc-500">
-                  {total.toLocaleString()} video{total === 1 ? '' : 's'} · select videos to schedule or hide them
+                  {(total + recTotal).toLocaleString()} video{total + recTotal === 1 ? '' : 's'} · select videos to
+                  schedule or hide them
                 </span>
               )}
             </div>

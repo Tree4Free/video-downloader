@@ -109,3 +109,20 @@ pub fn should_ignore(video, ctx) {
     }
     false
 }
+
+/// Recommend videos whose title matches one of the configured regexes (case-insensitive).
+/// They are listed in a separate section, grouped by the uploader or the matching pattern.
+pub fn recommend(video, ctx) {
+    let config = ctx.config;
+    for pattern in config.recommend_title_regexes {
+        if pattern != "" && regex::is_match(`(?i)${pattern}`, video.title)? {
+            let group = match config.recommend_group_by {
+                "uploader" => video.author,
+                "pattern" => Some(pattern),
+                _ => None,
+            };
+            return Ok(#{ group, reason: `title matches "${pattern}"` });
+        }
+    }
+    Ok(None)
+}

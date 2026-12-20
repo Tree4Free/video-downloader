@@ -108,6 +108,8 @@ pub fn fetch(ctx) {
             None => None,
         };
 
+        let author = first_text(item.html, config.get("author_selector").unwrap_or(""));
+
         let id = href;
         if config.id_regex != "" {
             match regex::captures(config.id_regex, href)? {
@@ -123,6 +125,7 @@ pub fn fetch(ctx) {
             thumbnail,
             published_at,
             duration,
+            author,
         });
     }
 
@@ -164,4 +167,21 @@ pub fn should_ignore(video, ctx) {
         }
     }
     None
+}
+
+/// Recommend videos whose title matches one of the configured regexes (case-insensitive).
+/// They are listed in a separate section, grouped by the uploader or the matching pattern.
+pub fn recommend(video, ctx) {
+    let config = ctx.config;
+    for pattern in config.recommend_title_regexes {
+        if pattern != "" && regex::is_match(`(?i)${pattern}`, video.title)? {
+            let group = match config.recommend_group_by {
+                "uploader" => video.author,
+                "pattern" => Some(pattern),
+                _ => None,
+            };
+            return Ok(#{ group, reason: `title matches "${pattern}"` });
+        }
+    }
+    Ok(None)
 }

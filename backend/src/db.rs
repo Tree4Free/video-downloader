@@ -329,6 +329,9 @@ pub struct VideoRow {
     pub first_run_id: Option<i64>,
     pub status: String,
     pub status_changed_at: Option<String>,
+    pub recommended: bool,
+    pub recommend_group: Option<String>,
+    pub recommend_reason: Option<String>,
     /// status of the video's download job (only filled by queries that join it)
     #[sqlx(default)]
     pub download_status: Option<String>,
@@ -359,6 +362,11 @@ pub struct Video {
     pub last_seen_at: String,
     pub status: String,
     pub status_changed_at: Option<String>,
+    /// recommended by the source script's `recommend` hook
+    pub recommended: bool,
+    /// key the recommended videos are grouped by (`null`: not grouped)
+    pub recommend_group: Option<String>,
+    pub recommend_reason: Option<String>,
     /// queued | downloading | done | failed, `null` without a download job
     pub download_status: Option<String>,
 }
@@ -385,6 +393,9 @@ impl From<VideoRow> for Video {
             last_seen_at: r.last_seen_at,
             status: r.status,
             status_changed_at: r.status_changed_at,
+            recommended: r.recommended,
+            recommend_group: r.recommend_group,
+            recommend_reason: r.recommend_reason,
             download_status: r.download_status,
         }
     }
@@ -423,6 +434,15 @@ pub struct VideoInput {
     pub extra: Json,
     pub ignored: bool,
     pub ignore_reason: Option<String>,
+    pub recommendation: Option<Recommendation>,
+}
+
+/// A recommendation returned by a script's `recommend` hook.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Recommendation {
+    /// key the recommended videos are grouped by (e.g. the uploader)
+    pub group: Option<String>,
+    pub reason: Option<String>,
 }
 
 impl VideoInput {
@@ -462,12 +482,14 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
         let tags = serde_json::to_string(&v.tags).unwrap_or_else(|_| "[]".into());
         let extra = v.extra.to_string();
         let origin = v.ignored.then_some("script");
+        let rec = v.recommendation.as_ref();
         match existing {
             None => {
                 sqlx::query(
                     "INSERT INTO videos (source_id, external_id, url, title, description, thumbnail_url, duration_seconds,
-                        published_at, author, tags, extra, ignored, ignore_origin, ignore_reason, first_seen_at, last_seen_at, first_run_id)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        published_at, author, tags, extra, ignored, ignore_origin, ignore_reason, first_seen_at, last_seen_at, first_run_id,
+                        recommended, recommend_group, recommend_reason)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(source_id)
                 .bind(&v.external_id)
@@ -486,6 +508,9 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
                 .bind(&now)
                 .bind(&now)
                 .bind(run_id)
+                .bind(rec.is_some())
+                .bind(rec.and_then(|r| r.group.as_deref()))
+                .bind(rec.and_then(|r| r.reason.as_deref()))
                 .execute(&mut *tx)
                 .await?;
                 stats.new += 1;
@@ -499,12 +524,13 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
                     "UPDATE videos SET url = ?, title = ?, description = COALESCE(?, description),
                         thumbnail_url = COALESCE(?, thumbnail_url), duration_seconds = COALESCE(?, duration_seconds),
                         published_at = COALESCE(?, published_at), author = COALESCE(?, author), tags = ?, extra = ?,
-                        last_seen_at = ? WHERE id = ?"
+                        last_seen_at = ?, recommended = ?, recommend_group = ?, recommend_reason = ? WHERE id = ?"
                 } else {
                     "UPDATE videos SET url = ?, title = ?, description = COALESCE(?, description),
                         thumbnail_url = COALESCE(?, thumbnail_url), duration_seconds = COALESCE(?, duration_seconds),
                         published_at = COALESCE(?, published_at), author = COALESCE(?, author), tags = ?, extra = ?,
-                        last_seen_at = ?, ignored = ?, ignore_origin = ?, ignore_reason = ? WHERE id = ?"
+                        last_seen_at = ?, recommended = ?, recommend_group = ?, recommend_reason = ?,
+                        ignored = ?, ignore_origin = ?, ignore_reason = ? WHERE id = ?"
                 })
                 .bind(&v.url)
                 .bind(&v.title)
@@ -515,7 +541,10 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
                 .bind(&v.author)
                 .bind(&tags)
                 .bind(&extra)
-                .bind(&now);
+                .bind(&now)
+                .bind(rec.is_some())
+                .bind(rec.and_then(|r| r.group.as_deref()))
+                .bind(rec.and_then(|r| r.reason.as_deref()));
                 if !manual {
                     q = q.bind(v.ignored).bind(origin).bind(&v.ignore_reason);
                 }
@@ -535,6 +564,8 @@ pub struct VideoQuery {
     pub view: Option<String>,
     /// published (default) | oldest | cataloged | changed | title
     pub sort: Option<String>,
+    /// only | exclude: only recommended videos (ordered by their group first) / none of them
+    pub recommended: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -562,6 +593,12 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
         Some("dismissed") => where_.push("status = 'dismissed'"),
         _ => where_.push("ignored = 0 AND status = 'new'"),
     }
+    let recommended_only = q.recommended.as_deref() == Some("only");
+    match q.recommended.as_deref() {
+        Some("only") => where_.push("recommended = 1"),
+        Some("exclude") => where_.push("recommended = 0"),
+        _ => {}
+    }
     if let Some(text) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         where_.push("(title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')");
         let pat = format!(
@@ -586,6 +623,12 @@ pub async fn list_videos(db: &Db, q: &VideoQuery) -> sqlx::Result<VideoPage> {
         // first, so within a run a lower id is newer, and later runs found newer uploads.
         Some("oldest") => "published_at IS NULL, published_at ASC, first_run_id ASC, id DESC",
         _ => "published_at IS NULL, published_at DESC, first_run_id DESC, id ASC",
+    };
+    // recommended videos are listed group by group (ungrouped ones last)
+    let order = if recommended_only {
+        format!("recommend_group IS NULL, recommend_group COLLATE NOCASE ASC, recommend_group ASC, {order}")
+    } else {
+        order.to_string()
     };
     let limit = q.limit.unwrap_or(48).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
@@ -661,6 +704,40 @@ pub async fn set_video_status(db: &Db, changes: &[(&str, &[i64])]) -> sqlx::Resu
             }
             n += q.execute(&mut *tx).await?.rows_affected();
         }
+    }
+    tx.commit().await?;
+    Ok(n)
+}
+
+pub async fn source_videos(db: &Db, source_id: &str) -> sqlx::Result<Vec<Video>> {
+    let rows: Vec<VideoRow> = sqlx::query_as("SELECT * FROM videos WHERE source_id = ?")
+        .bind(source_id)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().map(Video::from).collect())
+}
+
+/// Store the result of the script's `recommend` hook for many videos (one transaction).
+/// Returns the number of videos whose recommendation changed.
+pub async fn set_recommendations(db: &Db, changes: &[(i64, Option<Recommendation>)]) -> sqlx::Result<u64> {
+    let mut n = 0;
+    let mut tx = db.begin().await?;
+    for (id, rec) in changes {
+        let rec = rec.as_ref();
+        n += sqlx::query(
+            "UPDATE videos SET recommended = ?, recommend_group = ?, recommend_reason = ?
+             WHERE id = ? AND (recommended IS NOT ? OR recommend_group IS NOT ? OR recommend_reason IS NOT ?)",
+        )
+        .bind(rec.is_some())
+        .bind(rec.and_then(|r| r.group.as_deref()))
+        .bind(rec.and_then(|r| r.reason.as_deref()))
+        .bind(id)
+        .bind(rec.is_some())
+        .bind(rec.and_then(|r| r.group.as_deref()))
+        .bind(rec.and_then(|r| r.reason.as_deref()))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
     }
     tx.commit().await?;
     Ok(n)
