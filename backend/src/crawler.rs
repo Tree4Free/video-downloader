@@ -215,12 +215,31 @@ fn json_str(v: Option<&Json>) -> Option<String> {
     }
 }
 
+/// Thumbnail URLs of a video, main one first. `thumbnail` (if given) comes before the
+/// `thumbnails`; both accept a single URL or a vector of URLs. Duplicates are dropped.
+fn thumbnail_urls(o: &serde_json::Map<String, Json>) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for key in ["thumbnail", "thumbnail_url", "thumbnails"] {
+        let values = match o.get(key) {
+            Some(Json::Array(a)) => a.as_slice(),
+            Some(v) => std::slice::from_ref(v),
+            None => &[],
+        };
+        for url in values.iter().filter_map(|v| json_str(Some(v))) {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+    }
+    urls
+}
+
 /// Validate and normalize a video object returned by a script.
 pub fn normalize_video(v: &Json) -> Result<VideoInput, String> {
     let o = v.as_object().ok_or("video must be an object")?;
     let url = json_str(o.get("url")).ok_or("video is missing `url`")?;
     let external_id = json_str(o.get("id")).unwrap_or_else(|| url.clone());
-    let thumbnail = json_str(o.get("thumbnail")).or_else(|| json_str(o.get("thumbnail_url")));
+    let thumbnails = thumbnail_urls(o);
     let duration = match o.get("duration").or_else(|| o.get("duration_seconds")) {
         Some(Json::Number(n)) => n.as_f64().map(|f| f.round() as i64),
         Some(Json::String(s)) => timeutil::parse_duration(s),
@@ -249,7 +268,8 @@ pub fn normalize_video(v: &Json) -> Result<VideoInput, String> {
         external_id,
         url,
         description: json_str(o.get("description")),
-        thumbnail_url: thumbnail,
+        thumbnail_url: thumbnails.first().cloned(),
+        thumbnails,
         duration_seconds: duration,
         published_at,
         author: json_str(o.get("author")),
@@ -915,7 +935,30 @@ mod tests {
         assert_eq!(v.published_at.as_deref(), Some("2024-01-01T08:00:00Z"));
         assert_eq!(v.tags, vec!["a", "b"]);
         assert_eq!(v.thumbnail_url.as_deref(), Some("https://x/t.jpg"));
+        assert_eq!(v.thumbnails, vec!["https://x/t.jpg"]);
         assert!(normalize_video(&json!({"title": "no url"})).is_err());
+    }
+
+    #[test]
+    fn normalizes_thumbnails() {
+        let thumbs = |mut v: Json| {
+            v["url"] = json!("https://x/v/1");
+            let v = normalize_video(&v).unwrap();
+            assert_eq!(
+                v.thumbnail_url.as_ref(),
+                v.thumbnails.first(),
+                "main thumbnail is the first"
+            );
+            v.thumbnails
+        };
+        assert_eq!(thumbs(json!({ "thumbnails": ["a", " b ", null, "", "a"] })), ["a", "b"]);
+        assert_eq!(
+            thumbs(json!({ "thumbnail": "b", "thumbnails": ["a", "b", "c"] })),
+            ["b", "a", "c"]
+        );
+        assert_eq!(thumbs(json!({ "thumbnail": ["a", "b"] })), ["a", "b"]);
+        assert_eq!(thumbs(json!({ "thumbnail": null, "thumbnails": "a" })), ["a"]);
+        assert!(thumbs(json!({ "thumbnail": null, "thumbnails": [] })).is_empty());
     }
 
     #[test]
