@@ -5,6 +5,8 @@ import { dateTime, dayKey, dayLabel, formatDuration, relativeTime } from '../for
 import { errorMessage, useApp } from '../state'
 import {
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ClockIcon,
   CloseIcon,
   DownloadIcon,
@@ -110,19 +112,24 @@ interface CardProps {
 function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUnignore, onPlay }: CardProps) {
   const { sources } = useApp()
   const source = sources.find((s) => s.id === video.source_id)
-  const [imgFailed, setImgFailed] = useState(false)
+  // thumbnails that can't be loaded are skipped
+  const [failedThumbs, setFailedThumbs] = useState<string[]>([])
+  const [thumbPos, setThumbPos] = useState(0)
+  const thumbs = video.thumbnails.filter((url) => !failedThumbs.includes(url))
+  const thumbIndex = Math.min(thumbPos, thumbs.length - 1)
+  const thumbUrl = thumbs[thumbIndex]
   const duration = formatDuration(video.duration_seconds)
   const dim = video.status === 'dismissed' || video.ignored
 
   const thumb = (
     <>
-      {video.thumbnail_url && !imgFailed ? (
+      {thumbUrl ? (
         <img
           // proxied through the backend, which fetches and caches the source's thumbnail
-          src={`/api/videos/${video.id}/thumbnail?v=${urlHash(video.thumbnail_url)}`}
+          src={`/api/videos/${video.id}/thumbnail?index=${video.thumbnails.indexOf(thumbUrl)}&v=${urlHash(thumbUrl)}`}
           alt=""
           loading="lazy"
-          onError={() => setImgFailed(true)}
+          onError={() => setFailedThumbs((prev) => [...prev, thumbUrl])}
           className="h-full w-full object-cover"
         />
       ) : (
@@ -148,6 +155,17 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
     </>
   )
 
+  /** Show the next (1) or previous (-1) thumbnail, wrapping around at the ends. */
+  const flipThumb = (e: React.MouseEvent, step: 1 | -1) => {
+    // don't toggle the card's selection
+    e.stopPropagation()
+    setThumbPos((thumbIndex + step + thumbs.length) % thumbs.length)
+  }
+
+  // always visible on touch screens, which can't hover
+  const thumbBtn =
+    'absolute top-1/2 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/60 text-white transition hover:bg-black/80 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100'
+
   const quickBtn =
     'rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200'
 
@@ -159,18 +177,15 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
       } ${dim && !selected ? 'opacity-60' : ''} ${selecting ? 'cursor-pointer select-none' : ''}`}
       onClick={selecting ? (e) => onToggleSelect(video, e.shiftKey) : undefined}
     >
-      {selecting ? (
-        <div className="relative block aspect-video bg-zinc-200 dark:bg-zinc-800">{thumb}</div>
-      ) : (
-        <div className="relative">
-          <a
-            href={video.url}
-            target="_blank"
-            rel="noreferrer"
-            className="relative block aspect-video bg-zinc-200 dark:bg-zinc-800"
-          >
+      <div className="relative aspect-video bg-zinc-200 dark:bg-zinc-800">
+        {selecting ? (
+          thumb
+        ) : (
+          <a href={video.url} target="_blank" rel="noreferrer" className="block h-full">
             {thumb}
           </a>
+        )}
+        {!selecting && (
           <button
             className="absolute top-1/2 left-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white shadow transition hover:bg-indigo-600 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
             title="Watch here (without downloading)"
@@ -179,8 +194,31 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
           >
             <PlayIcon width={22} height={22} fill="currentColor" />
           </button>
-        </div>
-      )}
+        )}
+        {thumbs.length > 1 && (
+          <>
+            <button
+              className={`${thumbBtn} left-1.5`}
+              title="Previous thumbnail"
+              aria-label="Previous thumbnail"
+              onClick={(e) => flipThumb(e, -1)}
+            >
+              <ChevronLeftIcon />
+            </button>
+            <button
+              className={`${thumbBtn} right-1.5`}
+              title="Next thumbnail"
+              aria-label="Next thumbnail"
+              onClick={(e) => flipThumb(e, 1)}
+            >
+              <ChevronRightIcon />
+            </button>
+            <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded bg-black/80 px-1.5 py-0.5 font-mono text-xs text-white">
+              {thumbIndex + 1}/{thumbs.length}
+            </span>
+          </>
+        )}
+      </div>
       <div className="flex flex-1 flex-col gap-1.5 p-3">
         {selecting ? (
           <span className="line-clamp-2 text-sm leading-snug font-medium" title={video.title}>

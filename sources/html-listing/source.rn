@@ -72,16 +72,17 @@ pub fn fetch(ctx) {
             },
         };
 
-        let thumbnail = None;
+        // the first matching image, or all of them (shown as a gallery on the video card)
+        let thumbnails = [];
         if config.thumbnail_selector != "" {
-            match html::query_first(item.html, config.thumbnail_selector)? {
-                Some(img) => {
-                    match first_attr(img, config.thumbnail_attr) {
-                        Some(src) => { thumbnail = Some(url::join(url, src)?); },
-                        None => {}
-                    }
+            for img in html::query(item.html, config.thumbnail_selector)? {
+                match first_attr(img, config.thumbnail_attr) {
+                    Some(src) => thumbnails.push(url::join(url, src)?),
+                    None => {}
                 }
-                None => {}
+                if !config.thumbnail_all {
+                    break;
+                }
             }
         }
 
@@ -122,7 +123,7 @@ pub fn fetch(ctx) {
             id,
             url: href,
             title,
-            thumbnail,
+            thumbnails,
             published_at,
             duration,
             author,

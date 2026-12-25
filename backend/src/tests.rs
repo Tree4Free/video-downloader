@@ -27,6 +27,7 @@ fn listing_page(page: u32) -> String {
             items.push_str(&format!(
                 r#"<article class="video">
                     <a href="/watch/v{n}" title="{title}"><img data-src="/thumbs/{n}.jpg" src="placeholder.gif"></a>
+                    <img src="/thumbs/{n}-frame.jpg">
                     <h3>{title}</h3>
                     <time datetime="2024-0{page}-1{i}T10:00:00Z">some date</time>
                     <span class="duration">{i}:30</span>
@@ -260,6 +261,7 @@ async fn html_listing_crawl() {
         v.thumbnail_url.as_deref(),
         Some(format!("{base}/thumbs/12.jpg").as_str())
     );
+    assert_eq!(v.thumbnails, vec![format!("{base}/thumbs/12.jpg")], "first image only");
     assert_eq!(v.duration_seconds, Some(150));
     assert_eq!(v.published_at.as_deref(), Some("2024-01-12T10:00:00Z"));
 
@@ -357,6 +359,37 @@ async fn recommended(env: &Env, source: &str, recommended: &str) -> Vec<(String,
     .into_iter()
     .map(|v| (v.external_id, v.recommend_group))
     .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multiple_thumbnails() {
+    let base = mock_server().await;
+    let env = setup().await;
+    // thumbnails of v12 after fetching the first page with the given settings
+    let crawl = async |selector: &str, all: bool| {
+        let config = json!({
+            "start_url": format!("{base}/list?page=1"),
+            "item_selector": "article.video",
+            "id_regex": "/watch/(\\w+)",
+            "thumbnail_selector": selector,
+            "thumbnail_all": all
+        });
+        db::set_source_config(&env.db, "html-listing", &config).await.unwrap();
+        let r = run(&env, "html-listing", RunMode::Manual, true).await;
+        assert_eq!(r.status, "success", "{r:?}\n{}", r.log);
+        let page = videos(&env, "html-listing", "all").await;
+        let v = page.items.into_iter().find(|v| v.external_id == "v12").unwrap();
+        assert_eq!(v.thumbnail_url.as_ref(), v.thumbnails.first());
+        assert_eq!(v.script_json()["thumbnails"], json!(v.thumbnails));
+        v.thumbnails
+    };
+    let (main, frame) = (format!("{base}/thumbs/12.jpg"), format!("{base}/thumbs/12-frame.jpg"));
+
+    assert_eq!(crawl("img", true).await, [main.clone(), frame.clone()]);
+    // a later crawl replaces them, but keeps the known ones if there are none
+    assert_eq!(crawl("article > img", false).await, std::slice::from_ref(&frame));
+    assert_eq!(crawl("", true).await, [frame]);
+    assert_eq!(crawl("img", false).await, [main]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

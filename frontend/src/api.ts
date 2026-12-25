@@ -70,7 +70,10 @@ export interface Video {
   url: string
   title: string
   description: string | null
+  /** main thumbnail, the first of `thumbnails` */
   thumbnail_url: string | null
+  /** URLs of all thumbnails, main one first */
+  thumbnails: string[]
   duration_seconds: number | null
   published_at: string | null
   author: string | null

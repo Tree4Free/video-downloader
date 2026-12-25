@@ -22,6 +22,8 @@ function base(path: React.ReactNode) {
 
 export const MenuIcon = base(<path d="M4 6h16M4 12h16M4 18h16" />)
 export const CloseIcon = base(<path d="M18 6 6 18M6 6l12 12" />)
+export const ChevronLeftIcon = base(<path d="m15 18-6-6 6-6" />)
+export const ChevronRightIcon = base(<path d="m9 18 6-6-6-6" />)
 export const PlayIcon = base(<path d="m7 4 13 8-13 8z" />)
 export const RefreshIcon = base(
   <>

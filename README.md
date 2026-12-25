@@ -65,7 +65,8 @@ React UI.
   the `<source id>` folder in the download folder is renamed and the stored file paths are updated.
   Renaming is refused while a crawl or a download of the source is running. The display name is
   the `name` in the script's `meta()` and can be changed by editing the script.
-* Thumbnails are proxied through the backend (`/api/videos/{id}/thumbnail`) with the source's
+* A source can provide several thumbnails per video; flip through them with the arrows on the video card.
+* Thumbnails are proxied through the backend (`/api/videos/{id}/thumbnail?index=0`) with the source's
   user agent and a `Referer`, and cached on disk, so the browser never contacts the sources.
 
 See [SCRIPTING.md](SCRIPTING.md) for the script API.
