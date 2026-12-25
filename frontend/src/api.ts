@@ -225,6 +225,13 @@ export interface DownloadTool {
   download_dir_error: string | null
 }
 
+/** A way to watch a video through the server, without downloading it. */
+export interface StreamOption {
+  kind: 'file' | 'hls'
+  label: string
+  url: string
+}
+
 export interface CookieInfo {
   exists: boolean
   size: number
@@ -248,8 +255,8 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: {} }
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const init: RequestInit = { method, headers: {}, signal }
   if (body instanceof FormData) {
     init.body = body
   } else if (body !== undefined) {
@@ -348,6 +355,9 @@ export const api = {
   saveAppSettings: (settings: Partial<AppSettings>) => request<AppSettings>('PUT', '/api/settings', settings),
   setIgnored: (id: number, ignored: boolean, reason?: string) =>
     request<Video>('PATCH', `/api/videos/${id}`, { ignored, reason }),
+  /** Looks up the streams of a video, best first. `refresh`: don't reuse recently found ones. */
+  openStream: (id: number, refresh: boolean, signal?: AbortSignal) =>
+    request<{ streams: StreamOption[] }>('POST', `/api/videos/${id}/stream`, { refresh }, signal),
   downloads: (status: DownloadFilter, limit = 100, offset = 0) =>
     request<DownloadPage>('GET', `/api/downloads?status=${status}&limit=${limit}&offset=${offset}`),
   download: (id: number) => request<Download>('GET', `/api/downloads/${id}`),

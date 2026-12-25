@@ -1020,3 +1020,213 @@ async fn rename_moves_everything_to_the_new_id() {
     assert_eq!(again.status, "success", "{:?}", again.error);
     assert_eq!(videos(&env, "my-listing", "all").await.total, before);
 }
+
+// ---------------------------------------------------------------------------
+// watching videos through the server
+// ---------------------------------------------------------------------------
+
+/// A video site that only answers requests with its referer and session cookie.
+async fn stream_site() -> (String, Vec<u8>, Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    let file: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+    let ranges = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (data, log) = (file.clone(), ranges.clone());
+    let video = move |headers: HeaderMap| {
+        let (data, log) = (data.clone(), log.clone());
+        async move {
+            let get = |n: &str| {
+                headers
+                    .get(n)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            if get("referer") != "https://site/watch" || get("cookie") != "sid=abc" {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            let range = get("range");
+            log.lock().unwrap().push(range.clone());
+            let Some((a, b)) = range.strip_prefix("bytes=").and_then(|r| r.split_once('-')) else {
+                return ([("content-type", "text/html")], data).into_response();
+            };
+            let a: usize = a.parse().unwrap();
+            let b = b.parse().unwrap_or(usize::MAX).min(data.len() - 1);
+            let content_range = format!("bytes {a}-{b}/{}", data.len());
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    ("content-type", "video/mp4".to_string()),
+                    ("content-range", content_range),
+                ],
+                data[a..=b].to_vec(),
+            )
+                .into_response()
+        }
+    };
+    let app = axum::Router::new()
+        .route("/video.mp4", axum::routing::get(video.clone()))
+        .route("/seg/1.ts", axum::routing::get(video))
+        .route(
+            "/hls/master.m3u8",
+            axum::routing::get(|| async { "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720.m3u8\n" }),
+        )
+        .route(
+            "/hls/720.m3u8",
+            axum::routing::get(|| async { "#EXTM3U\n#EXTINF:4,\n../seg/1.ts\n#EXT-X-ENDLIST\n" }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, file, ranges)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn videos_are_streamed_without_downloading_them() {
+    let env = setup().await;
+    let (site, file, ranges) = stream_site().await;
+    let (d, dir) = downloader(&env).await;
+    let format = |v: serde_json::Value| {
+        let mut f = json!({
+            "http_headers": { "Referer": "https://site/watch" },
+            "cookies": "sid=abc; Domain=127.0.0.1; Path=/",
+        });
+        f.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        f
+    };
+    let info = json!({ "formats": [
+        format(json!({ "url": format!("{site}/video.mp4"), "protocol": "http", "ext": "mp4", "height": 480 })),
+        format(json!({ "url": format!("{site}/video.mp4?chunked"), "protocol": "http", "ext": "mp4", "height": 360,
+                       "downloader_options": { "http_chunk_size": 300 } })),
+        format(json!({ "url": format!("{site}/hls/720.m3u8"), "manifest_url": format!("{site}/hls/master.m3u8"),
+                       "protocol": "m3u8_native", "ext": "mp4", "height": 720 })),
+    ]});
+    std::fs::write(dir.join("info.json"), info.to_string()).unwrap();
+    std::fs::write(
+        dir.join("fake-yt-dlp"),
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{0}/args.log'\ncase \"$*\" in *fail*) echo 'ERROR: gone' >&2; exit 1;; esac\n\
+             echo '[info] noise'\ncat '{0}/info.json'\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+
+    let streams = Arc::new(crate::stream::Streams::new(d.clone()));
+    let app = crate::api::router(Arc::new(crate::api::AppState {
+        db: env.db.clone(),
+        registry: env.registry.clone(),
+        crawler: env.crawler.clone(),
+        thumbs: Arc::new(crate::thumbs::ThumbnailProxy::new(None).unwrap()),
+        downloader: d.clone(),
+        streams,
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = reqwest::Client::new();
+
+    let id = insert_video(&env, "s1", "https://site/watch/1").await;
+    let open = |id: i64, refresh: bool| {
+        let req = http
+            .post(format!("{api}/api/videos/{id}/stream"))
+            .json(&json!({ "refresh": refresh }));
+        async move { req.send().await.unwrap() }
+    };
+    // opened twice at the same time (and once more): yt-dlp runs once
+    let (a, b) = tokio::join!(open(id, false), open(id, false));
+    let a: serde_json::Value = a.json().await.unwrap();
+    assert_eq!(a, b.json::<serde_json::Value>().await.unwrap());
+    assert_eq!(a, open(id, false).await.json::<serde_json::Value>().await.unwrap());
+    let runs = || std::fs::read_to_string(dir.join("args.log")).unwrap().lines().count();
+    assert_eq!(runs(), 1);
+    let labels: Vec<_> = a["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["label"].clone())
+        .collect();
+    assert_eq!(labels, ["Adaptive (up to 720p)", "480p", "360p"]);
+    let url = |i: usize| format!("{api}{}", a["streams"][i]["url"].as_str().unwrap());
+
+    let get = |url: String, range: Option<&'static str>| {
+        let mut req = http.get(url);
+        if let Some(r) = range {
+            req = req.header("range", r);
+        }
+        async move {
+            let r = req.send().await.unwrap();
+            let header = |n: &str| {
+                r.headers()
+                    .get(n)
+                    .map(|v| v.to_str().unwrap().to_string())
+                    .unwrap_or_default()
+            };
+            let (status, ty, range, len) = (
+                r.status().as_u16(),
+                header("content-type"),
+                header("content-range"),
+                header("content-length"),
+            );
+            (status, ty, range, len, r.bytes().await.unwrap().to_vec())
+        }
+    };
+
+    // single file: whole (an upstream "web page" is never served as one) and a part of it
+    let r = get(url(1), None).await;
+    assert_eq!((r.0, r.1.as_str(), &r.4), (200, "video/mp4", &file));
+    let r = get(url(1), Some("bytes=10-19")).await;
+    assert_eq!((r.0, r.2.as_str(), &r.4[..]), (206, "bytes 10-19/1000", &file[10..20]));
+
+    // requested from the site in pieces, answered in one
+    ranges.lock().unwrap().clear();
+    let r = get(url(2), Some("bytes=100-")).await;
+    assert_eq!((r.0, r.2.as_str(), r.3.as_str()), (206, "bytes 100-999/1000", "900"));
+    assert_eq!(r.4, file[100..]);
+    assert_eq!(
+        *ranges.lock().unwrap(),
+        ["bytes=100-399", "bytes=400-699", "bytes=700-999"]
+    );
+    let r = get(url(2), None).await;
+    assert_eq!((r.0, r.3.as_str(), &r.4), (200, "1000", &file));
+
+    // HLS: playlists refer to the proxy only
+    let next = |from: &str, body: &[u8]| {
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        let line = text.lines().find(|l| !l.starts_with('#')).unwrap().to_string();
+        format!("{}/{line}", from.rsplit_once('/').unwrap().0)
+    };
+    let master = get(url(0), None).await;
+    assert_eq!(master.1, "application/vnd.apple.mpegurl");
+    let media_url = next(&url(0), &master.4);
+    let segment_url = next(&media_url, &get(media_url.clone(), None).await.4);
+    let r = get(segment_url, None).await;
+    assert_eq!((r.0, r.1.as_str(), &r.4), (200, "video/mp2t", &file));
+
+    // errors
+    let r = get(format!("{}9", url(1)), None).await;
+    assert_eq!(r.0, 404);
+    assert_eq!(get(format!("{api}/api/stream/nope/0"), None).await.0, 404);
+    let failing = insert_video(&env, "s2", "https://site/fail").await;
+    let r = open(failing, false).await;
+    assert_eq!(r.status().as_u16(), 502);
+    assert_eq!(r.json::<serde_json::Value>().await.unwrap()["error"], "gone");
+
+    // refreshing asks yt-dlp again, and the old URLs keep working
+    let before = runs();
+    let c: serde_json::Value = open(id, true).await.json().await.unwrap();
+    assert_eq!(runs(), before + 1);
+    assert_ne!(a, c);
+    assert_eq!(get(url(1), None).await.0, 200);
+
+    // watching is not downloading
+    d.tick().await.unwrap();
+    let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(jobs, 0);
+    assert_eq!(db::get_video(&env.db, id).await.unwrap().unwrap().status, "new");
+    assert!(!dir.join("files").exists());
+}

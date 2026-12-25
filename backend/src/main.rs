@@ -5,6 +5,7 @@ mod downloads;
 mod registry;
 mod rename;
 mod script;
+mod stream;
 #[cfg(test)]
 mod tests;
 mod thumbs;
@@ -17,6 +18,9 @@ use std::time::Duration;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
+
+/// Open requests get this long to finish when the server is stopped.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 fn env_path(key: &str, default: &str) -> PathBuf {
     PathBuf::from(std::env::var(key).unwrap_or_else(|_| default.to_string()))
@@ -131,12 +135,14 @@ async fn main() -> anyhow::Result<()> {
         ),
     };
     let thumbs = Arc::new(thumbs::ThumbnailProxy::new(thumb_cache)?);
+    let streams = Arc::new(stream::Streams::new(downloader.clone()));
     let state = Arc::new(api::AppState {
         db,
         registry,
         crawler,
         thumbs,
         downloader,
+        streams,
     });
     let index = static_dir.join("index.html");
     let app = api::router(state)
@@ -147,7 +153,19 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("serving frontend from {}", static_dir.display());
     tracing::info!("listening on http://{bind}");
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
+    let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown().await;
+        let _ = stop.send(());
+    });
+    tokio::select! {
+        r = server => r?,
+        // somebody watching a video keeps a connection open: don't wait for the end of it
+        _ = async {
+            let _ = stopping.await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => {}
+    }
     Ok(())
 }
 

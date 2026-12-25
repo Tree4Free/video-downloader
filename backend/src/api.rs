@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -16,6 +16,7 @@ use crate::db::{self, Db};
 use crate::downloads;
 use crate::registry::{Registry, SourceEntry, valid_id};
 use crate::script;
+use crate::stream::{self, StreamError};
 
 pub struct AppState {
     pub db: Db,
@@ -23,6 +24,7 @@ pub struct AppState {
     pub crawler: Arc<Crawler>,
     pub thumbs: Arc<crate::thumbs::ThumbnailProxy>,
     pub downloader: Arc<crate::downloads::Downloader>,
+    pub streams: Arc<crate::stream::Streams>,
 }
 
 type S = State<Arc<AppState>>;
@@ -59,6 +61,17 @@ impl From<CrawlError> for ApiError {
             CrawlError::NotLoaded(..) => StatusCode::UNPROCESSABLE_ENTITY,
             CrawlError::Busy(_) => StatusCode::CONFLICT,
             CrawlError::Other(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self(status, e.to_string())
+    }
+}
+
+impl From<StreamError> for ApiError {
+    fn from(e: StreamError) -> Self {
+        let status = match &e {
+            StreamError::NotFound => StatusCode::NOT_FOUND,
+            StreamError::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
+            StreamError::Resolve(_) | StreamError::Upstream(_) => StatusCode::BAD_GATEWAY,
         };
         Self(status, e.to_string())
     }
@@ -112,6 +125,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/videos/status", post(set_video_status))
         .route("/api/videos/{id}", get(get_video).patch(patch_video))
         .route("/api/videos/{id}/thumbnail", get(get_thumbnail))
+        .route("/api/videos/{id}/stream", post(open_stream))
+        .route("/api/stream/{token}/{resource}", get(get_stream))
         .route("/api/runs", get(list_runs))
         .route(
             "/api/runs/active",
@@ -579,6 +594,36 @@ async fn get_thumbnail(State(st): S, Path(id): Path<i64>) -> ApiResult<Response>
         Body::from(thumb.data),
     )
         .into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct StreamBody {
+    /// look the streams up again, e.g. because their URLs expired
+    #[serde(default)]
+    refresh: bool,
+}
+
+/// Finds the streams of a video, to be watched through `/api/stream/...`. Doesn't download the
+/// video or change its status.
+async fn open_stream(
+    State(st): S,
+    Path(id): Path<i64>,
+    body: Option<Json<StreamBody>>,
+) -> ApiResult<Json<stream::StreamInfo>> {
+    let video = db::get_video(&st.db, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("video not found"))?;
+    let refresh = body.is_some_and(|b| b.0.refresh);
+    Ok(Json(st.streams.open(&video, refresh).await?))
+}
+
+async fn get_stream(
+    State(st): S,
+    Path((token, resource)): Path<(String, usize)>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    Ok(st.streams.serve(&token, resource, range).await?)
 }
 
 /// Bulk review update: `{ "scheduled": [ids], "later": [ids], "dismissed": [ids], "new": [ids] }`.
