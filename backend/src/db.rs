@@ -320,6 +320,7 @@ pub struct VideoRow {
     pub title: String,
     pub description: Option<String>,
     pub thumbnail_url: Option<String>,
+    pub thumbnails: String,
     pub duration_seconds: Option<i64>,
     pub published_at: Option<String>,
     pub author: Option<String>,
@@ -353,7 +354,10 @@ pub struct Video {
     pub url: String,
     pub title: String,
     pub description: Option<String>,
+    /// main thumbnail (the first of `thumbnails`)
     pub thumbnail_url: Option<String>,
+    /// URLs of all thumbnails, main one first
+    pub thumbnails: Vec<String>,
     pub duration_seconds: Option<i64>,
     pub published_at: Option<String>,
     pub author: Option<String>,
@@ -385,6 +389,7 @@ impl From<VideoRow> for Video {
             title: r.title,
             description: r.description,
             thumbnail_url: r.thumbnail_url,
+            thumbnails: serde_json::from_str(&r.thumbnails).unwrap_or_default(),
             duration_seconds: r.duration_seconds,
             published_at: r.published_at,
             author: r.author,
@@ -414,6 +419,7 @@ impl Video {
             "title": self.title,
             "description": self.description,
             "thumbnail": self.thumbnail_url,
+            "thumbnails": self.thumbnails,
             "duration": self.duration_seconds,
             "published_at": self.published_at,
             "author": self.author,
@@ -430,7 +436,10 @@ pub struct VideoInput {
     pub url: String,
     pub title: String,
     pub description: Option<String>,
+    /// main thumbnail (the first of `thumbnails`)
     pub thumbnail_url: Option<String>,
+    /// URLs of all thumbnails, main one first
+    pub thumbnails: Vec<String>,
     pub duration_seconds: Option<i64>,
     pub published_at: Option<String>,
     pub author: Option<String>,
@@ -457,6 +466,7 @@ impl VideoInput {
             "title": self.title,
             "description": self.description,
             "thumbnail": self.thumbnail_url,
+            "thumbnails": self.thumbnails,
             "duration": self.duration_seconds,
             "published_at": self.published_at,
             "author": self.author,
@@ -484,16 +494,19 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
                 .fetch_optional(&mut *tx)
                 .await?;
         let tags = serde_json::to_string(&v.tags).unwrap_or_else(|_| "[]".into());
+        // like the main thumbnail, known ones are kept when a script returns none
+        let thumbnails =
+            (!v.thumbnails.is_empty()).then(|| serde_json::to_string(&v.thumbnails).unwrap_or_else(|_| "[]".into()));
         let extra = v.extra.to_string();
         let origin = v.ignored.then_some("script");
         let rec = v.recommendation.as_ref();
         match existing {
             None => {
                 sqlx::query(
-                    "INSERT INTO videos (source_id, external_id, url, title, description, thumbnail_url, duration_seconds,
+                    "INSERT INTO videos (source_id, external_id, url, title, description, thumbnail_url, thumbnails, duration_seconds,
                         published_at, author, tags, extra, ignored, ignore_origin, ignore_reason, first_seen_at, last_seen_at, first_run_id,
                         recommended, recommend_group, recommend_reason)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, '[]'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(source_id)
                 .bind(&v.external_id)
@@ -501,6 +514,7 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
                 .bind(&v.title)
                 .bind(&v.description)
                 .bind(&v.thumbnail_url)
+                .bind(&thumbnails)
                 .bind(v.duration_seconds)
                 .bind(&v.published_at)
                 .bind(&v.author)
@@ -526,12 +540,14 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
                 let manual = ignore_origin.as_deref() == Some("manual");
                 let mut q = sqlx::query(if manual {
                     "UPDATE videos SET url = ?, title = ?, description = COALESCE(?, description),
-                        thumbnail_url = COALESCE(?, thumbnail_url), duration_seconds = COALESCE(?, duration_seconds),
+                        thumbnail_url = COALESCE(?, thumbnail_url), thumbnails = COALESCE(?, thumbnails),
+                        duration_seconds = COALESCE(?, duration_seconds),
                         published_at = COALESCE(?, published_at), author = COALESCE(?, author), tags = ?, extra = ?,
                         last_seen_at = ?, recommended = ?, recommend_group = ?, recommend_reason = ? WHERE id = ?"
                 } else {
                     "UPDATE videos SET url = ?, title = ?, description = COALESCE(?, description),
-                        thumbnail_url = COALESCE(?, thumbnail_url), duration_seconds = COALESCE(?, duration_seconds),
+                        thumbnail_url = COALESCE(?, thumbnail_url), thumbnails = COALESCE(?, thumbnails),
+                        duration_seconds = COALESCE(?, duration_seconds),
                         published_at = COALESCE(?, published_at), author = COALESCE(?, author), tags = ?, extra = ?,
                         last_seen_at = ?, recommended = ?, recommend_group = ?, recommend_reason = ?,
                         ignored = ?, ignore_origin = ?, ignore_reason = ? WHERE id = ?"
@@ -540,6 +556,7 @@ pub async fn upsert_videos(db: &Db, source_id: &str, run_id: i64, videos: &[Vide
                 .bind(&v.title)
                 .bind(&v.description)
                 .bind(&v.thumbnail_url)
+                .bind(&thumbnails)
                 .bind(v.duration_seconds)
                 .bind(&v.published_at)
                 .bind(&v.author)

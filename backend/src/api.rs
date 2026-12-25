@@ -541,16 +541,23 @@ async fn get_video(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<db::Vide
         .ok_or_else(|| ApiError::not_found("video not found"))
 }
 
-/// Serves a video's thumbnail through the backend (fetched from the source and
+#[derive(Deserialize)]
+struct ThumbnailQuery {
+    /// position in the video's `thumbnails` (0: the main one)
+    #[serde(default)]
+    index: usize,
+}
+
+/// Serves one of a video's thumbnails through the backend (fetched from the source and
 /// cached on disk). Only URLs stored in the catalog can be requested.
-async fn get_thumbnail(State(st): S, Path(id): Path<i64>) -> ApiResult<Response> {
+async fn get_thumbnail(State(st): S, Path(id): Path<i64>, Query(q): Query<ThumbnailQuery>) -> ApiResult<Response> {
     let video = db::get_video(&st.db, id)
         .await?
         .ok_or_else(|| ApiError::not_found("video not found"))?;
     let url = video
-        .thumbnail_url
-        .as_deref()
-        .ok_or_else(|| ApiError::not_found("video has no thumbnail"))?;
+        .thumbnails
+        .get(q.index)
+        .ok_or_else(|| ApiError::not_found("video has no such thumbnail"))?;
     let user_agent = st
         .registry
         .get(&video.source_id)

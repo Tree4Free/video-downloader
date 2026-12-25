@@ -55,6 +55,12 @@
       "description": "Comma separated, first non-empty wins",
       "default": "data-src,src"
     },
+    "thumbnail_all": {
+      "type": "boolean",
+      "title": "Use all matching thumbnails",
+      "description": "Collect every image matching the thumbnail selector instead of only the first one",
+      "default": false
+    },
     "date_selector": {
       "type": "string",
       "title": "Date selector",

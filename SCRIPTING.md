@@ -67,12 +67,34 @@ A video object:
 | `url` | yes | link to the video page |
 | `id` | recommended | stable id, unique per source (defaults to `url`) |
 | `title`, `description`, `author` | | |
-| `thumbnail` | | image URL |
+| `thumbnail` | | image URL (the main thumbnail) |
+| `thumbnails` | | vector of image URLs, see below |
 | `duration` | | seconds, or a string like `"1:02:03"`, `"PT1M3S"` |
 | `published_at` | | RFC 3339 / RFC 2822 / common formats / unix timestamp / `"3 days ago"` |
 | `tags` | | vector of strings |
 | `extra` | | object with any additional metadata |
 | `ignored`, `ignore_reason` | | mark the video as ignored right away |
+
+A video can have several thumbnails, e.g. preview frames. The video card then shows arrows to
+flip through them:
+
+```rune
+#{
+    url: "https://example.com/watch/1",
+    title: "Example",
+    thumbnails: [
+        "https://example.com/1/cover.jpg",   // main thumbnail
+        "https://example.com/1/frame-1.jpg",
+        "https://example.com/1/frame-2.jpg",
+    ],
+}
+```
+
+The first one is the main thumbnail. It is shown initially and is the only one used in the
+download queue. If `thumbnail` is set as well, it becomes the main one, followed by the
+`thumbnails`. Duplicates and empty values are dropped. A crawl that sees the video again
+replaces its thumbnails, unless the script returns none. The `video` passed to `should_ignore`
+and `recommend` has both `thumbnail` and `thumbnails`.
 
 ### `pub fn should_ignore(video, ctx)` (optional)
 

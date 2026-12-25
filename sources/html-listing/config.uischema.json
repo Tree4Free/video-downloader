@@ -76,6 +76,10 @@
           ]
         },
         {
+          "type": "Control",
+          "scope": "#/properties/thumbnail_all"
+        },
+        {
           "type": "HorizontalLayout",
           "elements": [
             {
