@@ -29,6 +29,14 @@ React UI.
   it for later: it is neither downloaded nor hidden, leaves the review list and is listed under
   **Watch later**. "Schedule N, hide M others" and a section footer's **Hide all** leave these
   videos alone (except in the Watch later list itself). They still count as known for crawls.
+* **Watching without downloading:** the play button on a video's thumbnail opens a player that streams
+  the video through the server. yt-dlp looks up the stream (with the source's user agent, cookies and the
+  extra yt-dlp arguments from **Settings**), and the backend passes it on to the browser: nothing is
+  written to disk, the browser never contacts the site, and the video's review status doesn't change.
+  Scheduling the download, keeping the video for later or hiding it are separate buttons in the player.
+  Single files with video and audio (with seeking) and HLS streams are supported, with a choice of
+  qualities if the site offers several. Nothing is converted, so the browser must support the codecs, and
+  qualities a site only offers as separate video and audio files (DASH) can't be watched this way.
 * **Recommendations:** a source can recommend videos (e.g. by matching their title against regular
   expressions) with an optional group key such as the uploader. In **To review**, recommended videos
   are listed in a separate, collapsible section above all other videos, one group per key, and each

@@ -29,6 +29,8 @@ const LOG_MAX_BYTES: usize = 32 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the worker looks for new work without being woken up.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// How long yt-dlp may take to find the streams of a video.
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone)]
 pub struct DownloaderConfig {
@@ -549,23 +551,87 @@ impl Downloader {
             args.push("--format".into());
             args.push(format.to_string());
         }
+        args.extend(self.source_args(&video.source_id));
+        args.extend(settings.download_extra_args.split_whitespace().map(str::to_string));
+        args.push("--".into());
+        args.push(video.url.clone());
+        args
+    }
+
+    /// yt-dlp arguments that make requests look like the source's: its user agent and cookies.
+    fn source_args(&self, source_id: &str) -> Vec<String> {
+        let mut args = Vec::new();
         let user_agent = self
             .registry
-            .get(&video.source_id)
+            .get(source_id)
             .and_then(|e| e.loaded.as_ref().ok().and_then(|l| l.meta.user_agent.clone()));
         if let Some(ua) = user_agent {
             args.push("--user-agent".into());
             args.push(ua);
         }
-        let cookies = self.cookies_path(&video.source_id);
-        if cookies.as_ref().is_some_and(|p| p.is_file()) {
+        if let Some(cookies) = self.cookies_path(source_id).filter(|p| p.is_file()) {
             args.push("--cookies".into());
-            args.push(cookies.unwrap().to_string_lossy().into_owned());
+            args.push(cookies.to_string_lossy().into_owned());
         }
-        args.extend(settings.download_extra_args.split_whitespace().map(str::to_string));
-        args.push("--".into());
-        args.push(video.url.clone());
         args
+    }
+
+    /// Asks yt-dlp for a video's metadata, including its stream URLs, without downloading anything.
+    pub async fn extract_info(&self, video: &db::Video) -> Result<serde_json::Value, String> {
+        let settings = db::get_app_settings(&self.db).await.map_err(|e| e.to_string())?;
+        let mut args = self.source_args(&video.source_id);
+        // the user's arguments may be needed to reach the site (proxy, extractor arguments, ...);
+        // the ones below come later so they win
+        args.extend(settings.download_extra_args.split_whitespace().map(str::to_string));
+        for a in [
+            "--dump-single-json",
+            "--simulate",
+            "--no-playlist",
+            "--no-download-archive",
+            "--no-colors",
+            // only has to match something: the formats are picked from the complete list
+            "--format",
+            "b/bv*/ba",
+            "--",
+        ] {
+            args.push(a.into());
+        }
+        args.push(video.url.clone());
+
+        let mut cmd = Command::new(&self.cfg.ytdlp);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start yt-dlp ({}): {e}", self.cfg.ytdlp.display()))?;
+        // also stops yt-dlp when the request is dropped because the user closed the player
+        let mut group = KillGroupOnDrop(child.id());
+        let out = tokio::time::timeout(EXTRACT_TIMEOUT, child.wait_with_output())
+            .await
+            .map_err(|_| "yt-dlp did not answer in time".to_string())?
+            .map_err(|e| format!("waiting for yt-dlp failed: {e}"))?;
+        group.0 = None;
+        // extra arguments may print other lines too
+        let info = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .rev()
+            .filter(|l| l.starts_with('{'))
+            .find_map(|l| serde_json::from_str(l).ok());
+        if let Some(info) = info {
+            return Ok(info);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        Err(stderr
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix("ERROR: "))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("yt-dlp returned no video information ({})", out.status)))
     }
 
     async fn run(&self, id: i64, attempt: i64, settings: &AppSettings, job: &RunningJob) -> anyhow::Result<()> {
@@ -822,6 +888,21 @@ fn kill_tree(child: &mut tokio::process::Child) {
         }
     }
     let _ = child.start_kill();
+}
+
+/// Kills a process group (see `kill_tree`) unless disarmed by setting it to `None`.
+struct KillGroupOnDrop(Option<u32>);
+
+impl Drop for KillGroupOnDrop {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.and_then(|p| i32::try_from(p).ok()) {
+            // SAFETY: plain syscall; the negative pid addresses the child's process group
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 /// Runs a short yt-dlp command; returns (success, combined output).

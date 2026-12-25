@@ -12,6 +12,7 @@ import {
   DownloadIcon,
   EyeIcon,
   EyeOffIcon,
+  PlayIcon,
   SearchIcon,
   SourceIcon,
   Spinner,
@@ -19,6 +20,7 @@ import {
   UndoIcon,
   VideoIcon,
 } from './Icons'
+import { Player } from './Player'
 
 const PAGE = 48
 /** recommended videos shown above the list to review (the API's page limit) */
@@ -104,9 +106,10 @@ interface CardProps {
   onToggleSelect: (v: Video, shift: boolean) => void
   onStatus: (v: Video, status: VideoStatus) => void
   onUnignore: (v: Video) => void
+  onPlay: (v: Video) => void
 }
 
-function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUnignore }: CardProps) {
+function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUnignore, onPlay }: CardProps) {
   const { sources } = useApp()
   const source = sources.find((s) => s.id === video.source_id)
   // thumbnails that can't be loaded are skipped
@@ -181,6 +184,16 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
           <a href={video.url} target="_blank" rel="noreferrer" className="block h-full">
             {thumb}
           </a>
+        )}
+        {!selecting && (
+          <button
+            className="absolute top-1/2 left-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white shadow transition hover:bg-indigo-600 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
+            title="Watch here (without downloading)"
+            aria-label={`Watch ${video.title}`}
+            onClick={() => onPlay(video)}
+          >
+            <PlayIcon width={22} height={22} fill="currentColor" />
+          </button>
         )}
         {thumbs.length > 1 && (
           <>
@@ -457,6 +470,9 @@ export function VideoGrid({ source }: { source?: string }) {
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
+  /** video open in the player; stays open when the video leaves the list */
+  const [playing, setPlaying] = useState<Video | null>(null)
+  const closePlayer = useCallback(() => setPlaying(null), [])
   // To review: videos recommended by their source are listed separately above the others
   const splitRecommended = view === 'review'
   const [recItems, setRecItems] = useState<Video[]>([])
@@ -570,6 +586,10 @@ export function VideoGrid({ source }: { source?: string }) {
       setRecTotal((t) => Math.max(0, t - (recItems.length - nextRec.length)))
       setRecItems(nextRec)
       setSelected(new Set())
+      setPlaying((p) => {
+        const s = p && statusOf.get(p.id)
+        return s ? { ...p, status: s } : p
+      })
     },
     [items, recItems, view],
   )
@@ -615,6 +635,10 @@ export function VideoGrid({ source }: { source?: string }) {
           onClick: async () => {
             try {
               await api.setStatus(before)
+              setPlaying((p) => {
+                const old = p && allItems.find((v) => v.id === p.id && ids.includes(v.id))
+                return old ? { ...p, status: old.status } : p
+              })
               void refreshSources()
               void load(0)
               void loadRecommended()
@@ -949,6 +973,7 @@ export function VideoGrid({ source }: { source?: string }) {
                       onToggleSelect={toggleSelect}
                       onStatus={onStatus}
                       onUnignore={onUnignore}
+                      onPlay={setPlaying}
                     />
                   ))}
                 </div>
@@ -1002,6 +1027,7 @@ export function VideoGrid({ source }: { source?: string }) {
                     onToggleSelect={toggleSelect}
                     onStatus={onStatus}
                     onUnignore={onUnignore}
+                    onPlay={setPlaying}
                   />
                 ))}
               </div>
@@ -1160,6 +1186,7 @@ export function VideoGrid({ source }: { source?: string }) {
           </div>
         </div>
       )}
+      {playing && <Player video={playing} onStatus={onStatus} onClose={closePlayer} />}
     </div>
   )
 }
