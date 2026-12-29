@@ -157,7 +157,7 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
 
   /** Show the next (1) or previous (-1) thumbnail, wrapping around at the ends. */
   const flipThumb = (e: React.MouseEvent, step: 1 | -1) => {
-    // don't toggle the card's selection
+    // don't toggle the card's selection or open the player
     e.stopPropagation()
     setThumbPos((thumbIndex + step + thumbs.length) % thumbs.length)
   }
@@ -174,23 +174,18 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
       data-video-id={video.id}
       className={`group flex flex-col overflow-hidden card transition ${
         selected ? 'ring-2 ring-indigo-500 ring-offset-2 ring-offset-zinc-50 dark:ring-offset-zinc-950' : ''
-      } ${dim && !selected ? 'opacity-60' : ''} ${selecting ? 'cursor-pointer select-none' : ''}`}
-      onClick={selecting ? (e) => onToggleSelect(video, e.shiftKey) : undefined}
+      } ${dim && !selected ? 'opacity-60' : ''} cursor-pointer ${selecting ? 'select-none' : ''}`}
+      // the page of the video is linked in the player
+      onClick={(e) => (selecting ? onToggleSelect(video, e.shiftKey) : onPlay(video))}
     >
       <div className="relative aspect-video bg-zinc-200 dark:bg-zinc-800">
-        {selecting ? (
-          thumb
-        ) : (
-          <a href={video.url} target="_blank" rel="noreferrer" className="block h-full">
-            {thumb}
-          </a>
-        )}
+        {thumb}
         <button
           className="absolute top-1/2 left-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white shadow transition hover:bg-indigo-600 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
           title="Watch here (without downloading)"
           aria-label={`Watch ${video.title}`}
           onClick={(e) => {
-            // don't toggle the card's selection
+            // don't handle it as a click on the card too
             e.stopPropagation()
             onPlay(video)
           }}
@@ -222,21 +217,14 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
         )}
       </div>
       <div className="flex flex-1 flex-col gap-1.5 p-3">
-        {selecting ? (
-          <span className="line-clamp-2 text-sm leading-snug font-medium" title={video.title}>
-            {video.title}
-          </span>
-        ) : (
-          <a
-            href={video.url}
-            target="_blank"
-            rel="noreferrer"
-            className="line-clamp-2 text-sm leading-snug font-medium hover:text-indigo-600 dark:hover:text-indigo-400"
-            title={video.title}
-          >
-            {video.title}
-          </a>
-        )}
+        <span
+          className={`line-clamp-2 text-sm leading-snug font-medium ${
+            selecting ? '' : 'group-hover:text-indigo-600 dark:group-hover:text-indigo-400'
+          }`}
+          title={video.title}
+        >
+          {video.title}
+        </span>
         <div className="mt-auto flex items-center gap-1.5 text-xs text-zinc-500">
           {source && <SourceIcon url={source.icon_url} name={source.name} size={14} />}
           <span className="truncate">{video.author || source?.name || video.source_id}</span>
@@ -251,6 +239,8 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
               doesn't change card heights and make the page jump */}
           <span
             className={`ml-auto flex shrink-0 gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 ${selecting ? 'invisible' : ''}`}
+            // the buttons don't open the player
+            onClick={selecting ? undefined : (e) => e.stopPropagation()}
           >
             {video.ignored ? (
               <button
