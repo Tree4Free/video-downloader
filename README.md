@@ -33,7 +33,8 @@ React UI.
   the video through the server. yt-dlp looks up the stream (with the source's user agent, cookies and the
   extra yt-dlp arguments from **Settings**), and the backend passes it on to the browser: nothing is
   written to disk, the browser never contacts the site, and the video's review status doesn't change.
-  Scheduling the download, keeping the video for later or hiding it are separate buttons in the player.
+  Playback starts when you press play. Scheduling the download, keeping the video for later or hiding it are
+  separate buttons in the player; in **Select** mode the player offers to select the video instead.
   Single files with video and audio (with seeking) and HLS streams are supported, with a choice of
   qualities if the site offers several. Nothing is converted, so the browser must support the codecs, and
   qualities a site only offers as separate video and audio files (DASH) can't be watched this way.
