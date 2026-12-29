@@ -244,6 +244,9 @@ export interface CookieInfo {
 /** The backend accepts at most this many ids per status request. */
 const STATUS_CHUNK = 10_000
 
+/** Optional schema files of a source, next to its script. */
+export type SchemaFile = 'config.schema.json' | 'config.uischema.json'
+
 export interface FormSchema {
   schema: Record<string, unknown>
   uischema: Record<string, unknown>
@@ -316,6 +319,11 @@ export const api = {
   script: (id: string) => request<{ id: string; content: string }>('GET', `/api/sources/${enc(id)}/script`),
   saveScript: (id: string, content: string) =>
     request<SourceDetail>('PUT', `/api/sources/${enc(id)}/script`, { content }),
+  schemas: (id: string) => request<Record<SchemaFile, string | null>>('GET', `/api/sources/${enc(id)}/schemas`),
+  saveSchema: (id: string, name: SchemaFile, content: string) =>
+    request<SourceDetail>('PUT', `/api/sources/${enc(id)}/schemas/${name}`, { content }),
+  deleteSchema: (id: string, name: SchemaFile) =>
+    request<SourceDetail>('DELETE', `/api/sources/${enc(id)}/schemas/${name}`),
   fetchOnce: (id: string, fromStart: boolean) =>
     request<Run>('POST', `/api/sources/${enc(id)}/fetch`, { from_start: fromStart }),
   crawl: (id: string, mode: 'update' | 'backfill') =>

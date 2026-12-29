@@ -33,6 +33,13 @@ use serde_json::Value as Json;
 
 use convert::{json_to_rune, rune_to_json, unwrap_result};
 
+/// JSON schema of the configuration form, optional asset of a source.
+pub const CONFIG_SCHEMA_FILE: &str = "config.schema.json";
+/// JSON Forms UI schema of the configuration form, optional asset of a source.
+pub const UI_SCHEMA_FILE: &str = "config.uischema.json";
+/// The optional schema assets, editable through the API.
+pub const SCHEMA_FILES: [&str; 2] = [CONFIG_SCHEMA_FILE, UI_SCHEMA_FILE];
+
 /// Max number of VM instructions per script call (protects against endless loops).
 const INSTRUCTION_BUDGET: usize = 500_000_000;
 
@@ -230,14 +237,14 @@ pub fn load_script(engine: &Engine, id: &str, dir: &Path, script: &Path) -> Resu
         return Err("`meta()` must return an object".into());
     }
 
-    let config_schema = match read_json_asset(dir, "config.schema.json")? {
+    let config_schema = match read_json_asset(dir, CONFIG_SCHEMA_FILE)? {
         Some(s) => s,
         None => meta_json
             .get("config_schema")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({ "type": "object", "properties": {} })),
     };
-    let ui_schema = match read_json_asset(dir, "config.uischema.json")? {
+    let ui_schema = match read_json_asset(dir, UI_SCHEMA_FILE)? {
         Some(s) => Some(s),
         None => meta_json.get("ui_schema").cloned().filter(|v| !v.is_null()),
     };

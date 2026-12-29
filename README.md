@@ -18,7 +18,8 @@ React UI.
 * Manual single page fetches, update crawls (stop after N known pages / max pages / max
   video age), backfills and scheduled automatic updates.
 * Ignore rules: ignored videos stay cataloged (so they count as known) but are hidden.
-* Per-source configuration forms generated from the script's JSON schema.
+* Per-source configuration forms generated from the script's JSON schema. The schema files
+  (`config.schema.json`, `config.uischema.json`) can be edited, created and deleted in the source's **Script** tab.
 * Run history with logs.
 * Review workflow: every cataloged video starts as *to review*. Switch to **Select** mode, pick
   the videos you want and press **Schedule N, hide M others** — the selection goes to the

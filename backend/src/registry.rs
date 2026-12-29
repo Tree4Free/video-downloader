@@ -126,6 +126,12 @@ impl Registry {
         {
             return current;
         }
+        self.reload(id)
+    }
+
+    /// Reload a single source from disk, changed or not. Blocking.
+    fn reload(&self, id: &str) -> Option<Arc<SourceEntry>> {
+        let dir = self.dir.join(id);
         match self.load_entry(id, &dir) {
             Some(e) => {
                 let e = Arc::new(e);
@@ -160,6 +166,50 @@ impl Registry {
         let path = script::script_file_in(&dir).unwrap_or_else(|| dir.join("source.rn"));
         std::fs::write(&path, content).map_err(|e| e.to_string())?;
         self.refresh(id).ok_or_else(|| "source could not be loaded".to_string())
+    }
+
+    /// Directory of an existing source and the path of one of its schema files.
+    fn schema_path(&self, id: &str, name: &str) -> Result<PathBuf, String> {
+        if !script::SCHEMA_FILES.contains(&name) {
+            return Err(format!(
+                "`{name}` is not a schema file (expected {})",
+                script::SCHEMA_FILES.join(" or ")
+            ));
+        }
+        let entry = self.get(id).ok_or("source script not found")?;
+        Ok(entry.dir.join(name))
+    }
+
+    /// Raw content of a schema file, `None` if the source does not have it. Blocking.
+    pub fn read_schema(&self, id: &str, name: &str) -> Result<Option<String>, String> {
+        match std::fs::read(self.schema_path(id, name)?) {
+            Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {name}: {e}")),
+        }
+    }
+
+    /// Write (create or replace) a schema file of a source and reload it. Blocking.
+    pub fn write_schema(&self, id: &str, name: &str, content: &str) -> Result<Arc<SourceEntry>, String> {
+        let path = self.schema_path(id, name)?;
+        let json: serde_json::Value =
+            serde_json::from_str(content).map_err(|e| format!("invalid JSON in {name}: {e}"))?;
+        if !json.is_object() {
+            return Err(format!("{name} must contain a JSON object"));
+        }
+        std::fs::write(&path, content).map_err(|e| format!("cannot write {name}: {e}"))?;
+        self.reload(id).ok_or_else(|| "source could not be loaded".to_string())
+    }
+
+    /// Delete a schema file of a source, so that the schema declared by the
+    /// script's `meta()` applies again, and reload it. Blocking.
+    pub fn remove_schema(&self, id: &str, name: &str) -> Result<Arc<SourceEntry>, String> {
+        match std::fs::remove_file(self.schema_path(id, name)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot delete {name}: {e}")),
+            _ => {}
+        }
+        // always reload: a deleted file does not show up in the fingerprint
+        self.reload(id).ok_or_else(|| "source could not be loaded".to_string())
     }
 
     /// Install a source from a zip archive. The archive may contain the files
