@@ -98,6 +98,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/sources/{id}/settings", put(put_settings))
         .route("/api/sources/{id}/enabled", put(put_enabled))
         .route("/api/sources/{id}/script", get(get_script).put(put_script))
+        .route("/api/sources/{id}/schemas", get(get_schemas))
+        .route(
+            "/api/sources/{id}/schemas/{name}",
+            put(put_schema).delete(delete_schema),
+        )
         .route("/api/sources/{id}/fetch", post(fetch_once))
         .route("/api/sources/{id}/crawl", post(start_crawl))
         .route("/api/sources/{id}/cancel", post(cancel_run))
@@ -305,6 +310,45 @@ async fn put_script(State(st): S, Path(id): Path<String>, Json(b): Json<ScriptBo
         .await?
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e))?;
     db::ensure_source(&st.db, &id).await?;
+    get_source(State(st), Path(id)).await
+}
+
+/// Raw content of the schema files, `null` for files the source does not have.
+async fn get_schemas(State(st): S, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    if st.registry.get(&id).is_none() {
+        return Err(ApiError::not_found("source script not found"));
+    }
+    let reg = st.registry.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        script::SCHEMA_FILES
+            .iter()
+            .map(|name| Ok((name.to_string(), json!(reg.read_schema(&id, name)?))))
+            .collect::<Result<serde_json::Map<_, _>, String>>()
+    })
+    .await?
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(Value::Object(files)))
+}
+
+async fn put_schema(
+    State(st): S,
+    Path((id, name)): Path<(String, String)>,
+    Json(b): Json<ScriptBody>,
+) -> ApiResult<Json<Value>> {
+    let reg = st.registry.clone();
+    let id2 = id.clone();
+    tokio::task::spawn_blocking(move || reg.write_schema(&id2, &name, &b.content))
+        .await?
+        .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    get_source(State(st), Path(id)).await
+}
+
+async fn delete_schema(State(st): S, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    let reg = st.registry.clone();
+    let id2 = id.clone();
+    tokio::task::spawn_blocking(move || reg.remove_schema(&id2, &name))
+        .await?
+        .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e))?;
     get_source(State(st), Path(id)).await
 }
 

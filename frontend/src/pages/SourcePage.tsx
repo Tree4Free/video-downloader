@@ -1,6 +1,7 @@
+import { createAjv } from '@jsonforms/core'
 import { useCallback, useEffect, useState } from 'react'
 import { NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom'
-import { api, type CookieInfo, type DryRunResult, type FormSchema, type Json, type SourceDetail } from '../api'
+import { api, type CookieInfo, type DryRunResult, type FormSchema, type Json, type SchemaFile, type SourceDetail } from '../api'
 import { CodeEditor } from '../components/CodeEditor'
 import { ExternalIcon, PlayIcon, RefreshIcon, SourceIcon, Spinner, StopIcon } from '../components/Icons'
 import { RunList } from '../components/RunList'
@@ -476,33 +477,79 @@ function DryRunView({ result }: { result: DryRunResult }) {
   )
 }
 
+const SCRIPT_FILE = 'source.rn'
+const SCHEMA_FILES: SchemaFile[] = ['config.schema.json', 'config.uischema.json']
+type EditorFile = typeof SCRIPT_FILE | SchemaFile
+
+/** Text in the editor and on disk, null if the file does not exist. */
+interface FileState {
+  content: string | null
+  saved: string | null
+}
+
+/** Throws if a schema file could not be used to render the configuration form. */
+function checkSchema(file: SchemaFile, content: string) {
+  let json: unknown
+  try {
+    json = JSON.parse(content)
+  } catch (e) {
+    throw new Error(`Invalid JSON: ${errorMessage(e)}`)
+  }
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) throw new Error(`${file} must contain a JSON object`)
+  if (file === 'config.schema.json') createAjv().compile(json)
+  else if (typeof (json as { type?: unknown }).type !== 'string') {
+    throw new Error('The UI schema needs a "type", e.g. "VerticalLayout"')
+  }
+}
+
+/** Initial content of a new schema file: what the form currently uses. */
+function schemaTemplate(file: SchemaFile, source: SourceDetail): string {
+  const schema = source.config_schema ?? { type: 'object', properties: {} }
+  const json =
+    file === 'config.schema.json'
+      ? schema
+      : (source.ui_schema ?? {
+          type: 'VerticalLayout',
+          elements: Object.keys((schema.properties as object | undefined) ?? {}).map((key) => ({
+            type: 'Control',
+            scope: `#/properties/${key}`,
+          })),
+        })
+  return JSON.stringify(json, null, 2) + '\n'
+}
+
 function ScriptTab({ source, reload }: { source: SourceDetail; reload: () => void }) {
   const { toast, refreshSources } = useApp()
-  const [content, setContent] = useState<string | null>(null)
-  const [saved, setSaved] = useState('')
+  const [files, setFiles] = useState<Record<EditorFile, FileState> | null>(null)
+  const [file, setFile] = useState<EditorFile>(SCRIPT_FILE)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<DryRunResult | null>(null)
   const [cursor, setCursor] = useState('')
 
   useEffect(() => {
-    api
-      .script(source.id)
-      .then((s) => {
-        setContent(s.content)
-        setSaved(s.content)
+    Promise.all([api.script(source.id), api.schemas(source.id)])
+      .then(([script, schemas]) => {
+        const state = (text: string | null): FileState => ({ content: text, saved: text })
+        setFiles({
+          'source.rn': state(script.content),
+          'config.schema.json': state(schemas['config.schema.json']),
+          'config.uischema.json': state(schemas['config.uischema.json']),
+        })
       })
       .catch((e) => setError(errorMessage(e)))
   }, [source.id])
 
-  const save = async () => {
-    if (content === null) return
-    setBusy('save')
+  const current = files?.[file]
+  const update = (name: EditorFile, change: Partial<FileState>) =>
+    setFiles((f) => f && { ...f, [name]: { ...f[name], ...change } })
+
+  const act = async (key: string, fn: () => Promise<void>) => {
+    if (busy) return
+    setBusy(key)
     setError(null)
     try {
-      await api.saveScript(source.id, content)
-      setSaved(content)
-      toast('Script saved and reloaded', 'success')
+      await fn()
       reload()
       void refreshSources()
     } catch (e) {
@@ -510,6 +557,35 @@ function ScriptTab({ source, reload }: { source: SourceDetail; reload: () => voi
     } finally {
       setBusy(null)
     }
+  }
+
+  const save = () =>
+    act('save', async () => {
+      const content = current?.content
+      if (content == null) return
+      if (file === SCRIPT_FILE) {
+        await api.saveScript(source.id, content)
+      } else {
+        checkSchema(file, content)
+        await api.saveSchema(source.id, file, content)
+      }
+      update(file, { saved: content })
+      toast(`${file === SCRIPT_FILE ? 'Script' : file} saved and reloaded`, 'success')
+    })
+
+  const remove = (name: SchemaFile) => {
+    if (files?.[name].saved == null) {
+      // never saved: just drop the draft
+      update(name, { content: null })
+      setError(null)
+      return
+    }
+    if (!confirm(`Delete ${name}? The form then uses what the script's meta() declares, if anything.`)) return
+    void act('delete', async () => {
+      await api.deleteSchema(source.id, name)
+      update(name, { content: null, saved: null })
+      toast(`${name} deleted`, 'success')
+    })
   }
 
   const test = async () => {
@@ -533,14 +609,44 @@ function ScriptTab({ source, reload }: { source: SourceDetail; reload: () => voi
   }
 
   return (
-    <div className="grid gap-6 2xl:grid-cols-2">
-      <section className="card flex flex-col gap-3 p-4 sm:p-5">
+    <div className="grid grid-cols-1 gap-6 2xl:grid-cols-2">
+      <section className="card flex min-w-0 flex-col gap-3 p-4 sm:p-5">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-semibold">source.rn</h2>
-          {content !== null && content !== saved && <span className="badge bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">unsaved</span>}
-          <button className="btn btn-primary ml-auto" disabled={content === null || !!busy} onClick={save}>
-            {busy === 'save' && <Spinner />} Save & reload
-          </button>
+          <div role="tablist" aria-label="Source files" className="flex max-w-full overflow-x-auto">
+            {[SCRIPT_FILE, ...SCHEMA_FILES].map((name) => {
+              const f = files?.[name as EditorFile]
+              return (
+                <button
+                  key={name}
+                  role="tab"
+                  aria-selected={file === name}
+                  className={`${tabClass({ isActive: file === name })} font-mono`}
+                  onClick={() => {
+                    setFile(name as EditorFile)
+                    setError(null)
+                  }}
+                >
+                  {name}
+                  {f && f.content !== f.saved && (
+                    <span className="ml-1 text-amber-600 dark:text-amber-400" title="Unsaved changes">
+                      ●
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+          {current && current.content !== current.saved && <span className="badge bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">unsaved</span>}
+          <div className="ml-auto flex gap-2">
+            {file !== SCRIPT_FILE && current?.content != null && (
+              <button className="btn btn-danger" disabled={!!busy} onClick={() => remove(file)}>
+                {busy === 'delete' && <Spinner />} {current.saved === null ? 'Discard' : 'Delete file'}
+              </button>
+            )}
+            <button className="btn btn-primary" disabled={current?.content == null || !!busy} onClick={save}>
+              {busy === 'save' && <Spinner />} Save & reload
+            </button>
+          </div>
         </div>
         {source.files && (
           <div className="text-xs text-zinc-500">
@@ -548,9 +654,26 @@ function ScriptTab({ source, reload }: { source: SourceDetail; reload: () => voi
           </div>
         )}
         {error && <pre className="code text-red-700 dark:text-red-400">{error}</pre>}
-        {content === null ? <Spinner /> : <CodeEditor value={content} onChange={setContent} onSave={save} />}
+        {!current ? (
+          !error && <Spinner />
+        ) : current.content !== null ? (
+          <CodeEditor key={file} value={current.content} onChange={(content) => update(file, { content })} onSave={save} />
+        ) : (
+          file !== SCRIPT_FILE && (
+            <div className="flex flex-col items-start gap-3 py-4 text-sm text-zinc-500">
+              <p>
+                {file === 'config.schema.json'
+                  ? "This source has no config.schema.json. Its configuration form is defined by config_schema in the script's meta(), if set. A file takes precedence over that."
+                  : "This source has no config.uischema.json. The form's layout comes from ui_schema in the script's meta() or is generated from the schema. A file takes precedence over that."}
+              </p>
+              <button className="btn" onClick={() => update(file, { content: schemaTemplate(file, source) })}>
+                Create {file}
+              </button>
+            </div>
+          )
+        )}
       </section>
-      <section className="card flex flex-col gap-3 p-4 sm:p-5">
+      <section className="card flex min-w-0 flex-col gap-3 p-4 sm:p-5">
         <div>
           <h2 className="font-semibold">Test fetch</h2>
           <p className="text-sm text-zinc-500">

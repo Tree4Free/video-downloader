@@ -15,7 +15,8 @@ sources/
 The folder name is the source id (lowercase letters, digits, `-`, `_`). Sources are
 picked up automatically (the directory is rescanned every 30 s, and before every run a
 changed script is recompiled), can be uploaded as `.rn` / `.zip` in the UI, or written
-directly in the UI's script editor. Scripts are written in [Rune](https://rune-rs.github.io/).
+directly in the UI's script editor. The source's **Script** tab edits `source.rn` as well as
+`config.schema.json` and `config.uischema.json`, and can create or delete the two schema files. Scripts are written in [Rune](https://rune-rs.github.io/).
 
 ## Entry points
 
@@ -33,7 +34,8 @@ Returns an object describing the source:
 | `default_config` | defaults (merged over the schema's `default` values) |
 
 Tip: prefer the JSON files for schemas — Rune objects do not keep key order, and
-`type`/`default` are Rune keywords that must be quoted (`"type": "string"`).
+`type`/`default` are Rune keywords that must be quoted (`"type": "string"`). If a schema file
+exists, it takes precedence over the schema in `meta()`.
 
 ### `pub fn fetch(ctx)` (required)
 

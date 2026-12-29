@@ -608,6 +608,60 @@ async fn script_errors_are_reported() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn schema_files_can_be_edited() {
+    const CONFIG: &str = "config.schema.json";
+    const UI: &str = "config.uischema.json";
+    let env = setup().await;
+    let reg = env.registry.clone();
+    tokio::task::spawn_blocking(move || {
+        // editing an existing file is applied right away and keeps the text as written
+        assert!(reg.read_schema("html-listing", CONFIG).unwrap().is_some());
+        let text = "{\n  \"type\": \"object\",\n  \"properties\": { \"zeta\": { \"type\": \"string\", \"default\": \"z\" }, \"alpha\": { \"type\": \"string\" } }\n}\n";
+        let entry = reg.write_schema("html-listing", CONFIG, text).unwrap();
+        let meta = &entry.loaded.as_ref().unwrap().meta;
+        assert_eq!(meta.default_config, serde_json::json!({ "zeta": "z" }));
+        assert_eq!(reg.read_schema("html-listing", CONFIG).unwrap().as_deref(), Some(text));
+
+        // invalid content is rejected and leaves the file alone
+        assert!(reg.write_schema("html-listing", CONFIG, "{ nope").is_err_and(|e| e.contains(CONFIG)));
+        assert!(reg.write_schema("html-listing", CONFIG, "[]").is_err());
+        assert_eq!(reg.read_schema("html-listing", CONFIG).unwrap().as_deref(), Some(text));
+
+        // only the schema files of existing sources are accessible
+        for name in ["source.rn", "../html-listing/config.schema.json", "other.json"] {
+            assert!(reg.read_schema("html-listing", name).is_err());
+            assert!(reg.write_schema("html-listing", name, "{}").is_err());
+            assert!(reg.remove_schema("html-listing", name).is_err());
+        }
+        assert!(reg.write_schema("missing", CONFIG, "{}").is_err());
+
+        // a created file overrides the script's inline schema until it is deleted
+        let schema = |reg: &Registry| {
+            let e = reg.get("youtube-feed").unwrap();
+            e.loaded.as_ref().unwrap().meta.config_schema.clone()
+        };
+        let inline = schema(&reg);
+        assert_eq!(reg.read_schema("youtube-feed", CONFIG).unwrap(), None);
+        reg.write_schema("youtube-feed", CONFIG, text).unwrap();
+        assert_ne!(schema(&reg), inline);
+        reg.remove_schema("youtube-feed", CONFIG).unwrap();
+        assert_eq!(schema(&reg), inline);
+
+        // a source whose schema was broken on disk can be repaired
+        std::fs::write(reg.dir.join("html-listing").join(UI), "{ nope").unwrap();
+        reg.reload_all(true).unwrap();
+        assert!(reg.get("html-listing").unwrap().loaded.is_err());
+        assert_eq!(reg.read_schema("html-listing", UI).unwrap().as_deref(), Some("{ nope"));
+        let entry = reg
+            .write_schema("html-listing", UI, r#"{ "type": "VerticalLayout", "elements": [] }"#)
+            .unwrap();
+        assert!(entry.loaded.is_ok());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn newest_sorts_by_upload_date() {
     let env = setup().await;
     // the source lists newest first; two uploads share a (date-only) day, one has no date
