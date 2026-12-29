@@ -348,13 +348,22 @@ interface Section {
   complete: boolean
 }
 
+/** Where a bulk action puts the selected videos while hiding the rest. */
+type PickStatus = 'scheduled' | 'later'
+
+/** Toast for putting the picked videos in the queue or in Watch later and hiding the rest. */
+function pickMessage(status: PickStatus, picked: number, hidden: number): string {
+  if (status === 'later') return `Marked ${picked} for later${hidden > 0 ? `, hid ${hidden}` : ''}`
+  return hidden > 0 ? `Scheduled ${picked}, hid ${hidden}` : `Scheduled ${picked} for download`
+}
+
 /** What a footer action would change, for its labels and enabled state. */
 interface FooterCounts {
   /** videos that "Hide all" would hide */
   hideable: number
   /** selected videos */
   selected: number
-  /** unselected videos to review that "Schedule selected, hide the rest" would hide */
+  /** unselected videos to review that "Schedule/Watch later selected, hide the rest" would hide */
   rest: number
 }
 
@@ -370,11 +379,14 @@ interface SectionFooterProps {
   upTo: FooterCounts
   /** whether hiding is offered at all in this view (not in Hidden) */
   canHide: boolean
+  /** whether watch later is offered in this view (not in Watch later itself) */
+  canKeep: boolean
   selecting: boolean
   busy: boolean
   onStartSelecting: () => void
   onHide: (includePrevious: boolean) => void
-  onSchedule: (includePrevious: boolean) => void
+  /** schedule the selected videos or mark them for later, and hide the rest */
+  onPick: (status: PickStatus, includePrevious: boolean) => void
 }
 
 function SectionFooter({
@@ -385,11 +397,12 @@ function SectionFooter({
   own,
   upTo,
   canHide,
+  canKeep,
   selecting,
   busy,
   onStartSelecting,
   onHide,
-  onSchedule,
+  onPick,
 }: SectionFooterProps) {
   const [includePrevious, setIncludePrevious] = useState(false)
   const withPrevious = includePrevious && index > 0
@@ -423,26 +436,47 @@ function SectionFooter({
           </button>
         )}
         {selecting ? (
-          <button
-            className="btn btn-primary flex-1 whitespace-nowrap md:flex-none"
-            disabled={busy || c.selected === 0}
-            title={
-              canHide
-                ? `Schedule the selected videos of ${scope} for download and hide all other videos of it`
-                : `Schedule the selected videos of ${scope} for download`
-            }
-            onClick={() => onSchedule(withPrevious)}
-          >
-            <DownloadIcon width={15} height={15} /> Schedule {c.selected.toLocaleString()}
-            {canHide && <>, hide {c.rest.toLocaleString()}</>}
-          </button>
+          <>
+            <button
+              className="btn btn-primary flex-1 whitespace-nowrap md:flex-none"
+              disabled={busy || c.selected === 0}
+              title={
+                canHide
+                  ? `Schedule the selected videos of ${scope} for download and hide all other videos of it`
+                  : `Schedule the selected videos of ${scope} for download`
+              }
+              onClick={() => onPick('scheduled', withPrevious)}
+            >
+              <DownloadIcon width={15} height={15} /> Schedule {c.selected.toLocaleString()}
+              {canHide && <>, hide {c.rest.toLocaleString()}</>}
+            </button>
+            {canKeep && (
+              <button
+                className="btn flex-1 whitespace-nowrap md:flex-none"
+                disabled={busy || c.selected === 0}
+                title={
+                  canHide
+                    ? `Keep the selected videos of ${scope} for later and hide all other videos of it`
+                    : `Keep the selected videos of ${scope} for later`
+                }
+                onClick={() => onPick('later', withPrevious)}
+              >
+                <ClockIcon width={15} height={15} /> Watch later {c.selected.toLocaleString()}
+                {canHide && <>, hide {c.rest.toLocaleString()}</>}
+              </button>
+            )}
+          </>
         ) : (
           <button
             className="btn flex-1 whitespace-nowrap md:flex-none"
-            title="Select the videos to download, then schedule them here"
+            title={
+              canKeep
+                ? 'Select videos, then schedule them or keep them for later here'
+                : 'Select the videos to download, then schedule them here'
+            }
             onClick={onStartSelecting}
           >
-            <CheckIcon width={15} height={15} /> Select to schedule
+            <CheckIcon width={15} height={15} /> {canKeep ? 'Select to schedule or keep' : 'Select to schedule'}
           </button>
         )}
       </div>
@@ -816,16 +850,16 @@ export function VideoGrid({ source }: { source?: string }) {
   }
 
   /**
-   * Schedule the selected videos of a section (optionally with all previous ones) and, outside
-   * Hidden, hide the rest of the section's videos to review.
+   * Schedule the selected videos of a section (optionally with all previous ones) or mark them
+   * for later and, outside Hidden, hide the rest of the section's videos to review.
    */
-  const scheduleSections = (index: number, includePrevious: boolean) => {
+  const pickSections = (status: PickStatus, index: number, includePrevious: boolean) => {
     const { videos, next } = sectionScope(index, includePrevious)
     const picked = videos.filter((v) => selected.has(v.id)).map((v) => v.id)
     const rest = view === 'dismissed' ? [] : videos.filter(isRest).map((v) => v.id)
     void changeStatus(
-      { scheduled: picked, dismissed: rest },
-      rest.length > 0 ? `Scheduled ${picked.length}, hid ${rest.length}` : `Scheduled ${picked.length} for download`,
+      { [status]: picked, dismissed: rest },
+      pickMessage(status, picked.length, rest.length),
       next,
     )
   }
@@ -867,20 +901,27 @@ export function VideoGrid({ source }: { source?: string }) {
     )
   }
 
-  const scheduleGroup = (g: Section) => {
+  const pickGroup = (status: PickStatus, g: Section) => {
     const picked = g.videos.filter((v) => selected.has(v.id)).map((v) => v.id)
     const rest = g.videos.filter(isRest).map((v) => v.id)
     void changeStatus(
-      { scheduled: picked, dismissed: rest },
-      rest.length > 0 ? `Scheduled ${picked.length}, hid ${rest.length}` : `Scheduled ${picked.length} for download`,
+      { [status]: picked, dismissed: rest },
+      pickMessage(status, picked.length, rest.length),
       afterGroup(g),
     )
   }
 
+  /** Schedule all selected videos or mark them for later, and hide every other loaded one. */
+  const pickAll = async (status: PickStatus) => {
+    await changeStatus({ [status]: selectedIds, dismissed: restIds }, pickMessage(status, n, restIds.length))
+    stopSelecting()
+  }
+
   const viewInfo = VIEWS.find((v) => v.id === view)!
 
+  // while selecting, leave room for the bottom bar's extra rows on small screens
   return (
-    <div className="flex flex-col gap-4 pb-24">
+    <div className={`flex flex-col gap-4 ${selecting ? 'pb-52 xl:pb-24' : 'pb-24'}`}>
       <div className="-mx-3 flex gap-1 overflow-x-auto px-3 sm:mx-0 sm:px-0">
         {VIEWS.map((v) => (
           <button
@@ -990,11 +1031,12 @@ export function VideoGrid({ source }: { source?: string }) {
                     own={footerCounts(g.videos)}
                     upTo={footerCounts(g.videos)}
                     canHide
+                    canKeep
                     selecting={selecting}
                     busy={busy}
                     onStartSelecting={() => setSelecting(true)}
                     onHide={() => hideGroup(g)}
-                    onSchedule={() => scheduleGroup(g)}
+                    onPick={(status) => pickGroup(status, g)}
                   />
                 )}
               </section>
@@ -1044,11 +1086,12 @@ export function VideoGrid({ source }: { source?: string }) {
                   own={footerCounts(section.videos)}
                   upTo={footerCounts(items.slice(0, section.start + section.videos.length))}
                   canHide={view !== 'dismissed'}
+                  canKeep={view !== 'later'}
                   selecting={selecting}
                   busy={busy}
                   onStartSelecting={() => setSelecting(true)}
                   onHide={(includePrevious) => hideSections(i, includePrevious)}
-                  onSchedule={(includePrevious) => scheduleSections(i, includePrevious)}
+                  onPick={(status, includePrevious) => pickSections(status, i, includePrevious)}
                 />
               )}
             </section>
@@ -1088,7 +1131,7 @@ export function VideoGrid({ source }: { source?: string }) {
               ) : (
                 <span className="text-zinc-500">
                   {(total + recTotal).toLocaleString()} video{total + recTotal === 1 ? '' : 's'} · select videos to
-                  schedule or hide them
+                  schedule, keep or hide them
                 </span>
               )}
             </div>
@@ -1132,16 +1175,18 @@ export function VideoGrid({ source }: { source?: string }) {
                       className="btn btn-primary"
                       disabled={busy || n === 0}
                       title="Schedule the selected videos and hide every other video you have seen in this list"
-                      onClick={async () => {
-                        const rest = restIds
-                        await changeStatus(
-                          { scheduled: selectedIds, dismissed: rest },
-                          `Scheduled ${n}, hid ${rest.length}`,
-                        )
-                        stopSelecting()
-                      }}
+                      onClick={() => void pickAll('scheduled')}
                     >
                       {busy ? <Spinner /> : <DownloadIcon width={15} height={15} />} Schedule {n}, hide {restIds.length}{' '}
+                      others
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={busy || n === 0}
+                      title="Keep the selected videos for later and hide every other video you have seen in this list"
+                      onClick={() => void pickAll('later')}
+                    >
+                      {busy ? <Spinner /> : <ClockIcon width={15} height={15} />} Watch later {n}, hide {restIds.length}{' '}
                       others
                     </button>
                   </>
