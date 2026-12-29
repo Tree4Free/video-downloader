@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
 import { api, type StreamOption, type Video, type VideoStatus } from '../api'
 import { errorMessage } from '../state'
-import { ClockIcon, CloseIcon, DownloadIcon, ExternalIcon, EyeOffIcon, Spinner, UndoIcon } from './Icons'
+import { CheckIcon, ClockIcon, CloseIcon, DownloadIcon, ExternalIcon, EyeOffIcon, Spinner, UndoIcon } from './Icons'
 
 /** When a stream worked for this long (ms), an error is worth looking it up again. */
 const STABLE_AFTER = 30_000
@@ -44,12 +44,14 @@ function attach(el: HTMLVideoElement, stream: StreamOption, onError: () => void)
 
 interface PlayerProps {
   video: Video
+  /** set in select mode: the player then offers to select the video instead of changing its status */
+  selection?: { selected: boolean; onToggle: () => void }
   onStatus: (v: Video, status: VideoStatus) => void
   onClose: () => void
 }
 
 /** Watches a video through the server. Whether to download it stays a separate decision. */
-export function Player({ video, onStatus, onClose }: PlayerProps) {
+export function Player({ video, selection, onStatus, onClose }: PlayerProps) {
   const [streams, setStreams] = useState<StreamOption[] | null>(null)
   const [index, setIndex] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -60,6 +62,8 @@ export function Player({ video, onStatus, onClose }: PlayerProps) {
   /** playback position, kept when the stream is replaced */
   const position = useRef(0)
   const refreshed = useRef(false)
+  /** whether the user started playback: it never starts by itself, but continues when the stream is replaced */
+  const playing = useRef(false)
 
   const open = useCallback(
     async (refresh: boolean) => {
@@ -82,6 +86,7 @@ export function Player({ video, onStatus, onClose }: PlayerProps) {
 
   useEffect(() => {
     position.current = 0
+    playing.current = false
     setIndex(0)
     void open(false)
     // closing the player also stops a running lookup on the server
@@ -93,13 +98,14 @@ export function Player({ video, onStatus, onClose }: PlayerProps) {
   useEffect(() => {
     const el = element.current
     if (!el || !stream) return
-    setWaiting(true)
+    setWaiting(playing.current)
     const startAt = position.current
     let restored = false
     let failed = false
     const onMetadata = () => {
       if (startAt > 0) el.currentTime = startAt
       restored = true
+      if (playing.current) void el.play().catch(() => setWaiting(false))
     }
     const attached = Date.now()
     const onTime = () => {
@@ -115,11 +121,24 @@ export function Player({ video, onStatus, onClose }: PlayerProps) {
       else if (hasNext) setIndex((i) => i + 1)
       else setError('This video could not be played in the browser.')
     }
+    const onPlay = () => {
+      playing.current = true
+    }
+    const onPause = () => {
+      // browsers also pause after an error, which is not the user's doing
+      if (failed || el.error) return
+      playing.current = false
+      setWaiting(false)
+    }
+    el.addEventListener('play', onPlay)
+    el.addEventListener('pause', onPause)
     el.addEventListener('loadedmetadata', onMetadata)
     el.addEventListener('timeupdate', onTime)
     el.addEventListener('seeking', onTime) // the target counts even if loading it fails
     const detach = attach(el, stream, onError)
     return () => {
+      el.removeEventListener('play', onPlay)
+      el.removeEventListener('pause', onPause)
       el.removeEventListener('loadedmetadata', onMetadata)
       el.removeEventListener('timeupdate', onTime)
       el.removeEventListener('seeking', onTime)
@@ -178,7 +197,8 @@ export function Player({ video, onStatus, onClose }: PlayerProps) {
             ref={element}
             className="h-full w-full"
             controls={!!stream && !error}
-            autoPlay
+            preload="metadata"
+            poster={video.thumbnails.length > 0 ? `/api/videos/${video.id}/thumbnail` : undefined}
             playsInline
             onPlaying={() => setWaiting(false)}
             onCanPlay={() => setWaiting(false)}
@@ -228,45 +248,55 @@ export function Player({ video, onStatus, onClose }: PlayerProps) {
           <a className="btn" href={video.url} target="_blank" rel="noreferrer">
             <ExternalIcon width={15} height={15} /> Page
           </a>
-          {!video.ignored && (
-            <div className="ml-auto flex flex-wrap gap-2">
-              <button className="btn" onClick={() => toggle('dismissed')}>
-                {video.status === 'dismissed' ? (
-                  <>
-                    <UndoIcon width={15} height={15} /> Restore
-                  </>
-                ) : (
-                  <>
-                    <EyeOffIcon width={15} height={15} /> Hide
-                  </>
-                )}
-              </button>
-              <button className="btn" onClick={() => toggle('later')}>
-                {video.status === 'later' ? (
-                  <>
-                    <UndoIcon width={15} height={15} /> Remove from watch later
-                  </>
-                ) : (
-                  <>
-                    <ClockIcon width={15} height={15} /> Watch later
-                  </>
-                )}
-              </button>
-              <button
-                className={`btn ${video.status === 'scheduled' ? '' : 'btn-primary'}`}
-                onClick={() => toggle('scheduled')}
-              >
-                {video.status === 'scheduled' ? (
-                  <>
-                    <UndoIcon width={15} height={15} /> Remove from download queue
-                  </>
-                ) : (
-                  <>
-                    <DownloadIcon width={15} height={15} /> Schedule download
-                  </>
-                )}
-              </button>
-            </div>
+          {selection ? (
+            <button
+              className={`btn ml-auto ${selection.selected ? '' : 'btn-primary'}`}
+              aria-pressed={selection.selected}
+              onClick={selection.onToggle}
+            >
+              <CheckIcon width={15} height={15} /> {selection.selected ? 'Selected' : 'Select'}
+            </button>
+          ) : (
+            !video.ignored && (
+              <div className="ml-auto flex flex-wrap gap-2">
+                <button className="btn" onClick={() => toggle('dismissed')}>
+                  {video.status === 'dismissed' ? (
+                    <>
+                      <UndoIcon width={15} height={15} /> Restore
+                    </>
+                  ) : (
+                    <>
+                      <EyeOffIcon width={15} height={15} /> Hide
+                    </>
+                  )}
+                </button>
+                <button className="btn" onClick={() => toggle('later')}>
+                  {video.status === 'later' ? (
+                    <>
+                      <UndoIcon width={15} height={15} /> Remove from watch later
+                    </>
+                  ) : (
+                    <>
+                      <ClockIcon width={15} height={15} /> Watch later
+                    </>
+                  )}
+                </button>
+                <button
+                  className={`btn ${video.status === 'scheduled' ? '' : 'btn-primary'}`}
+                  onClick={() => toggle('scheduled')}
+                >
+                  {video.status === 'scheduled' ? (
+                    <>
+                      <UndoIcon width={15} height={15} /> Remove from download queue
+                    </>
+                  ) : (
+                    <>
+                      <DownloadIcon width={15} height={15} /> Schedule download
+                    </>
+                  )}
+                </button>
+              </div>
+            )
           )}
         </div>
       </div>

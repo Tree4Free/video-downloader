@@ -185,16 +185,18 @@ function VideoCard({ video, selecting, selected, onToggleSelect, onStatus, onUni
             {thumb}
           </a>
         )}
-        {!selecting && (
-          <button
-            className="absolute top-1/2 left-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white shadow transition hover:bg-indigo-600 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
-            title="Watch here (without downloading)"
-            aria-label={`Watch ${video.title}`}
-            onClick={() => onPlay(video)}
-          >
-            <PlayIcon width={22} height={22} fill="currentColor" />
-          </button>
-        )}
+        <button
+          className="absolute top-1/2 left-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white shadow transition hover:bg-indigo-600 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
+          title="Watch here (without downloading)"
+          aria-label={`Watch ${video.title}`}
+          onClick={(e) => {
+            // don't toggle the card's selection
+            e.stopPropagation()
+            onPlay(video)
+          }}
+        >
+          <PlayIcon width={22} height={22} fill="currentColor" />
+        </button>
         {thumbs.length > 1 && (
           <>
             <button
@@ -472,6 +474,7 @@ export function VideoGrid({ source }: { source?: string }) {
   const [busy, setBusy] = useState(false)
   /** video open in the player; stays open when the video leaves the list */
   const [playing, setPlaying] = useState<Video | null>(null)
+  const playerOpen = playing !== null
   const closePlayer = useCallback(() => setPlaying(null), [])
   // To review: videos recommended by their source are listed separately above the others
   const splitRecommended = view === 'review'
@@ -708,7 +711,8 @@ export function VideoGrid({ source }: { source?: string }) {
   }
 
   useEffect(() => {
-    if (!selecting) return
+    // while the player is open, Escape only closes the player
+    if (!selecting || playerOpen) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSelecting(false)
@@ -717,7 +721,7 @@ export function VideoGrid({ source }: { source?: string }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selecting])
+  }, [selecting, playerOpen])
 
   const selectedIds = useMemo(
     () => allItems.filter((v) => selected.has(v.id)).map((v) => v.id),
@@ -1186,7 +1190,18 @@ export function VideoGrid({ source }: { source?: string }) {
           </div>
         </div>
       )}
-      {playing && <Player video={playing} onStatus={onStatus} onClose={closePlayer} />}
+      {playing && (
+        <Player
+          video={playing}
+          selection={
+            selecting
+              ? { selected: selected.has(playing.id), onToggle: () => toggleSelect(playing, false) }
+              : undefined
+          }
+          onStatus={onStatus}
+          onClose={closePlayer}
+        />
+      )}
     </div>
   )
 }
