@@ -27,7 +27,8 @@ React UI.
   and every bulk action can be undone. Hidden/scheduled videos still count as known for crawls.
 * **Watch later:** mark a video (clock button on its card, or **Watch later** in Select mode) to keep
   it for later: it is neither downloaded nor hidden, leaves the review list and is listed under
-  **Watch later**. "Schedule N, hide M others" and a section footer's **Hide all** leave these
+  **Watch later**. **Watch later N, hide M others** keeps the selection for later and hides all other
+  videos you have looked at. "Schedule N, hide M others" and a section footer's **Hide all** leave these
   videos alone (except in the Watch later list itself). They still count as known for crawls.
 * **Watching without downloading:** the play button on a video's thumbnail opens a player that streams
   the video through the server. yt-dlp looks up the stream (with the source's user agent, cookies and the
@@ -41,14 +42,15 @@ React UI.
 * **Recommendations:** a source can recommend videos (e.g. by matching their title against regular
   expressions) with an optional group key such as the uploader. In **To review**, recommended videos
   are listed in a separate, collapsible section above all other videos, one group per key, and each
-  group has its own footer to hide all of its videos or schedule the selected ones and hide the rest.
+  group has its own footer to hide all of its videos or schedule the selected ones (or keep them for
+  later) and hide the rest.
   The example sources offer this as configuration (**Recommend videos whose title matches**, grouped by
   uploader, by matching pattern or not at all); after changing the rules, **Re-apply recommendations**
   on the source's **Configure** page updates the whole catalog.
 * Sectioned video list: after every N videos (default 250, configurable under **Settings**) the
   list starts a new section. Each section ends with a footer that either hides all of its videos
-  as not intended for download, or schedules the videos selected in it for download and hides
-  the rest. The last section gets its footer too, even when it holds fewer than N videos
+  as not intended for download, or schedules the videos selected in it for download (or keeps
+  them for **Watch later**) and hides the rest. The last section gets its footer too, even when it holds fewer than N videos
   (including a list shorter than one section). A checkbox extends either action to all previous sections. The **Hidden** tab is
   split into one section per upload day instead (when sorted by upload date).
 * **Downloads:** every video scheduled for download is downloaded in the background with
